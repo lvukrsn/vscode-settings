@@ -4,13 +4,8 @@
         {
             "label": "CMake: Build all",
             "type": "process",
-            "command": "${config:cmake.cmakePath}",
+            "command": "${workspaceFolder}\\build-msvc.bat",
             "args": [
-                "--build",
-                "${workspaceFolder}/build",
-                "--config",
-                "Debug",
-                "--target",
                 "all"
             ],
             "options": {
