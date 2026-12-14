@@ -15,7 +15,7 @@
                     "value": "${env:PATH};${workspaceFolder}/build/bin/${relativeFileDirname};${workspaceFolder}/build/lib"
                 }
             ],
-            "externalConsole": true,
+            "console": "externalTerminal",
             "preLaunchTask": "CMake: Build all"
         }
     ]
