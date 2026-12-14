@@ -5,3 +5,7 @@ ms-vscode.cpptools-extension-pack
 ms-vscode.cpptools-themes
 liviuschera.noctis
 mvllow.rose-pine
+dracula-theme.theme-dracula
+github.github-vscode-theme
+robbowen.synthwave-vscode
+teabyii.ayu
