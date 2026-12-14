@@ -20,6 +20,10 @@ if (-not (Test-Path -LiteralPath $machineFile)) {
     throw "Machine profile not found: $machineFile"
 }
 
+if ($WorkspacePath -and -not (Test-Path -LiteralPath $WorkspacePath -PathType Container)) {
+    throw "Workspace folder does not exist: $WorkspacePath"
+}
+
 $commonSettings = Get-Content -LiteralPath (Join-Path $userSource "settings.json") -Raw | ConvertFrom-Json
 $machineSettings = Get-Content -LiteralPath $machineFile -Raw | ConvertFrom-Json
 
@@ -60,10 +64,6 @@ Write-Host "Applied shared VS Code user settings for profile: $Profile"
 Write-Host "Backup created at: $backupRoot"
 
 if ($WorkspacePath) {
-    if (-not (Test-Path -LiteralPath $WorkspacePath -PathType Container)) {
-        throw "Workspace folder does not exist: $WorkspacePath"
-    }
-
     $vscodeTarget = Join-Path $WorkspacePath ".vscode"
 
     if (Test-Path -LiteralPath $vscodeTarget) {
