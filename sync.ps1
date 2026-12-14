@@ -12,7 +12,9 @@ $ErrorActionPreference = "Stop"
 
 $repoRoot = $PSScriptRoot
 $userSource = Join-Path $repoRoot "user"
-$machineFile = Join-Path (Join-Path $repoRoot "machines") "$Profile.json"
+$machineRoot = Join-Path $repoRoot "machines"
+$machineFile = Join-Path $machineRoot "$Profile.json"
+$buildScriptSource = Join-Path $machineRoot "$Profile.build-msvc.bat"
 $workspaceSource = Join-Path $repoRoot "workspace"
 $extensionsFile = Join-Path $repoRoot "extensions.txt"
 
@@ -22,6 +24,10 @@ if (-not (Test-Path -LiteralPath $machineFile)) {
 
 if ($WorkspacePath -and -not (Test-Path -LiteralPath $WorkspacePath -PathType Container)) {
     throw "Workspace folder does not exist: $WorkspacePath"
+}
+
+if ($WorkspacePath -and -not (Test-Path -LiteralPath $buildScriptSource -PathType Leaf)) {
+    throw "Machine-specific build script not found: $buildScriptSource"
 }
 
 $commonSettings = Get-Content -LiteralPath (Join-Path $userSource "settings.json") -Raw | ConvertFrom-Json
@@ -65,11 +71,17 @@ Write-Host "Backup created at: $backupRoot"
 
 if ($WorkspacePath) {
     $vscodeTarget = Join-Path $WorkspacePath ".vscode"
+    $workspaceBackup = Join-Path $backupRoot "workspace"
 
     if (Test-Path -LiteralPath $vscodeTarget) {
-        $workspaceBackup = Join-Path $backupRoot "workspace"
         New-Item -ItemType Directory -Path $workspaceBackup -Force | Out-Null
         Copy-Item -LiteralPath $vscodeTarget -Destination (Join-Path $workspaceBackup ".vscode") -Recurse -Force
+    }
+
+    $buildScriptTarget = Join-Path $WorkspacePath "build-msvc.bat"
+    if (Test-Path -LiteralPath $buildScriptTarget) {
+        New-Item -ItemType Directory -Path $workspaceBackup -Force | Out-Null
+        Copy-Item -LiteralPath $buildScriptTarget -Destination (Join-Path $workspaceBackup "build-msvc.bat") -Force
     }
 
     New-Item -ItemType Directory -Path $vscodeTarget -Force | Out-Null
@@ -78,7 +90,10 @@ if ($WorkspacePath) {
         Copy-Item -LiteralPath (Join-Path $workspaceSource $fileName) -Destination (Join-Path $vscodeTarget $fileName) -Force
     }
 
+    Copy-Item -LiteralPath $buildScriptSource -Destination $buildScriptTarget -Force
+
     Write-Host "Applied workspace configuration to: $vscodeTarget"
+    Write-Host "Applied machine-specific build launcher: $buildScriptTarget"
 }
 
 if ($InstallExtensions) {
