@@ -4,8 +4,31 @@
     "cmake.modifyLists.addNewSourceFiles": "no",
     "cmake.modifyLists.removeDeletedSourceFiles": "no",
     "C_Cpp.default.compilerPath": "C:/Program Files/Microsoft Visual Studio/18/Insiders/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64/cl.exe",
+    "workbench.browser.showInTitleBar": false,
     "editor.unicodeHighlight.includeStrings": false,
     "editor.unicodeHighlight.allowedLocales": {
         "ru": true
-    }
+    },
+    "terminal.integrated.profiles.windows": {
+        "PowerShell": {
+            "source": "PowerShell",
+            "icon": "terminal-powershell"
+        },
+        "Command Prompt": {
+            "path": [
+                "${env:windir}\\Sysnative\\cmd.exe",
+                "${env:windir}\\System32\\cmd.exe"
+            ],
+            "args": [],
+            "icon": "terminal-cmd"
+        },
+        "Git Bash": {
+            "path": "C:\\Program Files\\Git\\bin\\bash.exe",
+            "args": [
+                "--login",
+                "-i"
+            ]
+        }
+    },
+    "terminal.integrated.defaultProfile.windows": "Git Bash"
 }
