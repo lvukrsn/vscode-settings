@@ -1,0 +1,9 @@
+{
+    "workbench.browser.showInTitleBar": true,
+    "editor.unicodeHighlight.invisibleCharacters": false,
+    "debug.onTaskErrors": "debugAnyway",
+    "workbench.activityBar.location": "hidden",
+    "window.commandCenter": false,
+    "workbench.colorTheme": "Noctis Bordo",
+    "cmake.generator": "Ninja"
+}
