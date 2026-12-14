@@ -4,6 +4,10 @@
     "window.menuBarVisibility": "compact",
     "editor.minimap.enabled": false,
     "editor.unicodeHighlight.invisibleCharacters": false,
+    "editor.unicodeHighlight.includeStrings": false,
+    "editor.unicodeHighlight.allowedLocales": {
+        "ru": true
+    },
     "debug.onTaskErrors": "debugAnyway",
     "workbench.activityBar.location": "hidden",
     "workbench.statusBar.visible": false,
