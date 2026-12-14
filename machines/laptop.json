@@ -5,10 +5,6 @@
     "cmake.modifyLists.removeDeletedSourceFiles": "no",
     "C_Cpp.default.compilerPath": "C:/Program Files/Microsoft Visual Studio/18/Insiders/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64/cl.exe",
     "workbench.browser.showInTitleBar": false,
-    "editor.unicodeHighlight.includeStrings": false,
-    "editor.unicodeHighlight.allowedLocales": {
-        "ru": true
-    },
     "terminal.integrated.profiles.windows": {
         "PowerShell": {
             "source": "PowerShell",
