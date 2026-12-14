@@ -1,8 +1,12 @@
 {
-    "workbench.browser.showInTitleBar": true,
+    "workbench.layoutControl.enabled": false,
+    "workbench.navigationControl.enabled": false,
+    "window.menuBarVisibility": "compact",
+    "editor.minimap.enabled": false,
     "editor.unicodeHighlight.invisibleCharacters": false,
     "debug.onTaskErrors": "debugAnyway",
     "workbench.activityBar.location": "hidden",
+    "workbench.statusBar.visible": false,
     "window.commandCenter": false,
     "workbench.colorTheme": "Noctis Bordo",
     "cmake.generator": "Ninja"
