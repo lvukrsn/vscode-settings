@@ -6,8 +6,9 @@ Private repository for synchronizing the VS Code environment between the main PC
 
 - Shared user preferences and keyboard shortcuts live in `user/`.
 - Machine-specific paths to Visual Studio, MSVC, CMake and Ninja live in `machines/`.
-- `sync.ps1` combines the shared settings with the selected machine profile and installs them into the current Windows VS Code user profile.
-- The repository does **not** contain project source code, build folders, caches, tokens, passwords or VS Code session databases.
+- `workspace/` contains the shared `.vscode` configuration for the `polytech_lab` project.
+- `sync.ps1` combines shared settings with the selected machine profile. It can also deploy the project configuration when you pass `-WorkspacePath`.
+- The repository does not contain project source code, build folders, caches, tokens, passwords or VS Code session databases.
 
 ## Supported profiles
 
@@ -18,30 +19,34 @@ Private repository for synchronizing the VS Code environment between the main PC
 
 ## Apply settings
 
-Open PowerShell in a local clone of this repository and run:
+Open PowerShell in a local clone of this repository.
+
+On the main PC:
 
 ```powershell
-.\sync.ps1 -Profile main-pc
+.\sync.ps1 -Profile main-pc -WorkspacePath "C:\Users\erdemadmin\source\repos\polytech_lab"
 ```
 
-On the laptop use:
+On the laptop:
 
 ```powershell
-.\sync.ps1 -Profile laptop
+.\sync.ps1 -Profile laptop -WorkspacePath "C:\Users\erdem\source\repos\polytech_lab"
 ```
 
-The script backs up the current VS Code user settings before replacing them. It does not modify any project repository.
+The script backs up the current VS Code user settings and, if the workspace path is supplied, the existing `.vscode` folder. Backups are stored under `%USERPROFILE%\VSCode-Settings-Backups\`.
 
-To install the recommended extensions listed in `extensions.txt`, run:
+The script changes only the VS Code user settings and the specified project's `.vscode` files. It does not modify `CMakeLists.txt`, source files, build output or Git settings.
+
+To install the recommended extensions listed in `extensions.txt`, add `-InstallExtensions`:
 
 ```powershell
-.\sync.ps1 -Profile main-pc -InstallExtensions
+.\sync.ps1 -Profile main-pc -WorkspacePath "C:\Users\erdemadmin\source\repos\polytech_lab" -InstallExtensions
 ```
 
-Change the profile name to `laptop` when running on the laptop.
+Use the laptop command and profile when running on the laptop.
 
 ## Updating the configuration
 
-Edit the shared files in `user/` for preferences that should be identical on both computers. Edit only the matching file in `machines/` for paths that differ between computers.
+Edit files in `user/` for preferences that should be identical on both computers. Edit only the matching file in `machines/` for paths or settings that differ between computers. Edit `workspace/` for the shared C++ project configuration.
 
 After pulling the latest repository changes, run the script again with the appropriate profile.
