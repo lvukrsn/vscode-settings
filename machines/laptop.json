@@ -16,7 +16,6 @@
             "icon": "terminal-cmd"
         },
         "Git Bash": {
-            "path": "C:\\Program Files\\Git\\bin\\bash.exe",
             "args": [
                 "--login",
                 "-i"
