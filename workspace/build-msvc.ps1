@@ -121,16 +121,19 @@ if (Test-Path -LiteralPath $buildDir -PathType Container) {
     }
     else {
         $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
-        $backupBuildDir = Join-Path $projectRoot "build.previous-toolchain-$timestamp"
+        $backupRoot = Join-Path $env:LOCALAPPDATA "polytech_lab-build-backups"
+        New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
+        $projectName = Split-Path -Leaf $projectRoot
+        $backupBuildDir = Join-Path $backupRoot "$projectName-build-$timestamp"
         $suffix = 1
 
         while (Test-Path -LiteralPath $backupBuildDir) {
-            $backupBuildDir = Join-Path $projectRoot "build.previous-toolchain-$timestamp-$suffix"
+            $backupBuildDir = Join-Path $backupRoot "$projectName-build-$timestamp-$suffix"
             $suffix++
         }
 
         Write-Host "The existing build directory has no matching toolchain marker."
-        Write-Host "Preserving it as: $backupBuildDir"
+        Write-Host "Preserving it outside the Git repository as: $backupBuildDir"
         Move-Item -LiteralPath $buildDir -Destination $backupBuildDir
     }
 }
