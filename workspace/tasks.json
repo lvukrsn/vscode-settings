@@ -14,6 +14,16 @@
             "problemMatcher": [
                 "$msCompile"
             ],
+            "presentation": {
+                "reveal": "silent",
+                "revealProblems": "onProblem",
+                "focus": false,
+                "echo": false,
+                "panel": "dedicated",
+                "clear": true,
+                "showReuseMessage": false,
+                "close": true
+            },
             "group": {
                 "kind": "build",
                 "isDefault": true
