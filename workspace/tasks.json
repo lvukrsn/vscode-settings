@@ -11,12 +11,9 @@
             "options": {
                 "cwd": "${workspaceFolder}"
             },
-            "problemMatcher": [
-                "$msCompile"
-            ],
+            "problemMatcher": [],
             "presentation": {
-                "reveal": "silent",
-                "revealProblems": "onProblem",
+                "reveal": "always",
                 "focus": false,
                 "echo": false,
                 "panel": "dedicated",
