@@ -71,16 +71,30 @@ foreach ($line in $environmentLines) {
     }
 }
 
-if ([string]::IsNullOrWhiteSpace($env:VCToolsInstallDir)) {
-    throw "VsDevCmd did not define VCToolsInstallDir."
+# Resolve the compiler from the Build Tools instance selected by vswhere.
+# Do not trust VCToolsInstallDir blindly: a previously opened VS developer shell can
+# leave stale Community/Insiders variables in the process environment.
+$msvcRoot = Join-Path $buildToolsPath "VC\Tools\MSVC"
+if (-not (Test-Path -LiteralPath $msvcRoot -PathType Container)) {
+    throw "MSVC toolset directory was not found under the selected Build Tools instance: $msvcRoot"
 }
 
-$compilerPath = Join-Path $env:VCToolsInstallDir "bin\Hostx64\x64\cl.exe"
+$toolsetDirectory = Get-ChildItem -LiteralPath $msvcRoot -Directory |
+    Sort-Object { [version]$_.Name } -Descending |
+    Select-Object -First 1
+
+if (-not $toolsetDirectory) {
+    throw "No MSVC toolset version was found under: $msvcRoot"
+}
+
+$toolsetVersion = $toolsetDirectory.Name
+$env:VCToolsInstallDir = Join-Path $toolsetDirectory.FullName ""
+$env:VCToolsVersion = $toolsetVersion
+$compilerPath = Join-Path $toolsetDirectory.FullName "bin\Hostx64\x64\cl.exe"
+
 if (-not (Test-Path -LiteralPath $compilerPath -PathType Leaf)) {
-    throw "MSVC compiler was not found: $compilerPath"
+    throw "MSVC compiler was not found in the selected Build Tools instance: $compilerPath"
 }
-
-$toolsetVersion = $env:VCToolsVersion
 $sdkVersion = $env:WindowsSDKVersion
 if ([string]::IsNullOrWhiteSpace($sdkVersion)) {
     throw "VsDevCmd did not define WindowsSDKVersion."
