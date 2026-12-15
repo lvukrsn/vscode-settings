@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableExtensions
+setlocal EnableExtensions EnableDelayedExpansion
 
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 if not exist "%VSWHERE%" (
@@ -59,11 +59,11 @@ if exist "%~dp0build\CMakeCache.txt" (
     findstr /I /C:"%NINJA_FORWARD%" "%~dp0build\CMakeCache.txt" >nul
     if errorlevel 1 set "RESET_BUILD=1"
 
-    if "%RESET_BUILD%"=="1" (
+    if "!RESET_BUILD!"=="1" (
         set "OLD_BUILD=%~dp0build.previous-toolchain-%RANDOM%"
         echo Existing CMake cache belongs to another toolchain.
-        echo Preserving old build directory as "%OLD_BUILD%"
-        move "%~dp0build" "%OLD_BUILD%" >nul
+        echo Preserving old build directory as "!OLD_BUILD!"
+        move "%~dp0build" "!OLD_BUILD!" >nul
         if errorlevel 1 exit /b 18
     )
 )
