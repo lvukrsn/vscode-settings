@@ -5,8 +5,8 @@ Private repository for synchronizing the VS Code environment between the main PC
 ## Design
 
 - Shared user preferences and keyboard shortcuts live in `user/`.
-- Machine-specific paths to Visual Studio, MSVC, CMake and Ninja live in `machines/`.
-- Machine-specific `*.build-msvc.bat` files initialize the matching Visual Studio developer environment and invoke that machine's CMake and Ninja.
+- Machine-specific paths to the installed MSVC toolchain, CMake and Ninja live in `machines/`.
+- Machine-specific `*.build-msvc.bat` files initialize the matching MSVC developer environment and invoke that machine's CMake and Ninja.
 - `workspace/` contains the shared `.vscode` configuration for the `polytech_lab` project.
 - `sync.ps1` combines shared settings with the selected machine profile, deploys the matching build launcher to the project root and can optionally install the extensions listed in `extensions.txt`.
 - The project repository ignores its local `build-msvc.bat`, so this machine-specific helper does not alter tracked project files.
@@ -14,12 +14,14 @@ Private repository for synchronizing the VS Code environment between the main PC
 
 ## Supported profiles
 
-| Profile | Visual Studio edition |
+| Profile | Toolchain |
 |---|---|
-| `main-pc` | Visual Studio 2026 Community |
-| `laptop` | Visual Studio 2026 Insiders |
+| `main-pc` | Visual Studio 2026 Build Tools (MSVC, Windows SDK, CMake, Ninja) |
+| `laptop` | Visual Studio 2026 Insiders toolchain |
 
-The profile also keeps machine-specific preferences such as the browser title-bar toggle and the preferred default terminal.
+Neither profile requires using the Visual Studio IDE as the code editor. VS Code remains the primary development environment.
+
+The profiles also keep machine-specific preferences such as the browser title-bar toggle and the preferred default terminal.
 
 ## Apply settings
 
@@ -51,6 +53,6 @@ Use the laptop command and profile when running on the laptop.
 
 ## Updating the configuration
 
-Edit files in `user/` for preferences that should be identical on both computers. Edit only the matching file in `machines/` for paths or preferences that differ between computers. Update the matching `*.build-msvc.bat` file when a machine's Visual Studio installation path changes. Edit `workspace/` for the shared C++ project configuration.
+Edit files in `user/` for preferences that should be identical on both computers. Edit only the matching file in `machines/` for paths or preferences that differ between computers. Update the matching `*.build-msvc.bat` file when a machine's toolchain installation path changes. Edit `workspace/` for the shared C++ project configuration.
 
 After pulling the latest repository changes, run the script again with the appropriate profile.
