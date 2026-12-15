@@ -35,6 +35,28 @@ foreach ($path in @($vsDevCmdPath, $cmakePath, $ninjaPath)) {
 $tempEnvironmentScript = Join-Path $env:TEMP ("vscode-msvc-env-" + [guid]::NewGuid().ToString("N") + ".cmd")
 $environmentScriptContent = @"
 @echo off
+rem Start from a clean MSVC environment. VS Code may inherit stale variables
+rem from another Visual Studio installation or a previously opened dev shell.
+set "VSCMD_VER="
+set "VSCMD_ARG_HOST_ARCH="
+set "VSCMD_ARG_TGT_ARCH="
+set "VSINSTALLDIR="
+set "VisualStudioVersion="
+set "VCINSTALLDIR="
+set "DevEnvDir="
+set "VCToolsInstallDir="
+set "VCToolsVersion="
+set "WindowsSdkDir="
+set "WindowsSDKVersion="
+set "UniversalCRTSdkDir="
+set "UCRTVersion="
+set "INCLUDE="
+set "LIB="
+set "LIBPATH="
+set "CL="
+set "_CL_="
+set "LINK="
+set "_LINK_="
 call "$vsDevCmdPath" -arch=amd64 -host_arch=amd64 >nul
 if errorlevel 1 exit /b 1
 set
@@ -100,6 +122,27 @@ if ([string]::IsNullOrWhiteSpace($sdkVersion)) {
     throw "VsDevCmd did not define WindowsSDKVersion."
 }
 $sdkVersion = [regex]::Replace($sdkVersion, "[\\/]+$", "")
+
+# Build an explicit, deterministic x64 library search path. Do not rely on an
+# inherited LIB value, which can point to a removed Community/Insiders instance.
+$msvcLibraryPath = Join-Path $toolsetDirectory.FullName "lib\\x64"
+$sdkLibraryRoot = Join-Path $env:WindowsSdkDir "Lib\\$sdkVersion"
+$ucrtLibraryPath = Join-Path $sdkLibraryRoot "ucrt\\x64"
+$umLibraryPath = Join-Path $sdkLibraryRoot "um\\x64"
+$libraryPaths = @($msvcLibraryPath, $ucrtLibraryPath, $umLibraryPath)
+
+foreach ($libraryPath in $libraryPaths) {
+    if (-not (Test-Path -LiteralPath $libraryPath -PathType Container)) {
+        throw "Required x64 library directory is missing: $libraryPath"
+    }
+}
+
+$runtimeLibrary = Join-Path $msvcLibraryPath "msvcrtd.lib"
+if (-not (Test-Path -LiteralPath $runtimeLibrary -PathType Leaf)) {
+    throw "MSVC debug runtime library was not found: $runtimeLibrary"
+}
+
+$env:LIB = $libraryPaths -join ";"
 
 Write-Host "Build Tools: $buildToolsPath"
 Write-Host "MSVC: $toolsetVersion"
