@@ -1,0 +1,173 @@
+[CmdletBinding()]
+param(
+    [string]$Target = "all"
+)
+
+$ErrorActionPreference = "Stop"
+
+$projectRoot = $PSScriptRoot
+$buildDir = Join-Path $projectRoot "build"
+$markerName = ".vscode-msvc-toolchain.json"
+
+# Find the standalone Build Tools installation.
+$vswherePath = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+if (-not (Test-Path -LiteralPath $vswherePath -PathType Leaf)) {
+    throw "vswhere.exe was not found. Install Visual Studio Build Tools with the C++ workload."
+}
+
+$buildToolsPath = (& $vswherePath -latest -products Microsoft.VisualStudio.Product.BuildTools -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+if ([string]::IsNullOrWhiteSpace($buildToolsPath)) {
+    throw "No Visual Studio Build Tools installation with the MSVC x64/x86 component was found."
+}
+$buildToolsPath = $buildToolsPath.Trim()
+
+$vsDevCmdPath = Join-Path $buildToolsPath "Common7\Tools\VsDevCmd.bat"
+$cmakePath = Join-Path $buildToolsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+$ninjaPath = Join-Path $buildToolsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
+
+foreach ($path in @($vsDevCmdPath, $cmakePath, $ninjaPath)) {
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw "Required Build Tools file is missing: $path. Add the C++ CMake tools component."
+    }
+}
+
+# Import the developer environment established by VsDevCmd into this PowerShell process.
+$tempEnvironmentScript = Join-Path $env:TEMP ("vscode-msvc-env-" + [guid]::NewGuid().ToString("N") + ".cmd")
+$environmentScriptContent = @"
+@echo off
+call "$vsDevCmdPath" -arch=amd64 -host_arch=amd64 >nul
+if errorlevel 1 exit /b 1
+set
+"@
+
+try {
+    Set-Content -LiteralPath $tempEnvironmentScript -Value $environmentScriptContent -Encoding ASCII
+    $environmentLines = & $env:ComSpec /d /c ('"' + $tempEnvironmentScript + '"')
+    $environmentExitCode = $LASTEXITCODE
+}
+finally {
+    if (Test-Path -LiteralPath $tempEnvironmentScript) {
+        Remove-Item -LiteralPath $tempEnvironmentScript -Force
+    }
+}
+
+if ($environmentExitCode -ne 0) {
+    throw "VsDevCmd.bat failed with exit code $environmentExitCode."
+}
+
+foreach ($line in $environmentLines) {
+    $separator = $line.IndexOf("=")
+    if ($separator -le 0) {
+        continue
+    }
+
+    $name = $line.Substring(0, $separator)
+    $value = $line.Substring($separator + 1)
+
+    # Skip cmd.exe pseudo-variables such as =C: and import normal environment variables.
+    if ($name -match "^[A-Za-z_][A-Za-z0-9_]*$") {
+        [Environment]::SetEnvironmentVariable($name, $value, [EnvironmentVariableTarget]::Process)
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($env:VCToolsInstallDir)) {
+    throw "VsDevCmd did not define VCToolsInstallDir."
+}
+
+$compilerPath = Join-Path $env:VCToolsInstallDir "bin\Hostx64\x64\cl.exe"
+if (-not (Test-Path -LiteralPath $compilerPath -PathType Leaf)) {
+    throw "MSVC compiler was not found: $compilerPath"
+}
+
+$toolsetVersion = $env:VCToolsVersion
+$sdkVersion = $env:WindowsSDKVersion
+if ([string]::IsNullOrWhiteSpace($sdkVersion)) {
+    throw "VsDevCmd did not define WindowsSDKVersion."
+}
+$sdkVersion = [regex]::Replace($sdkVersion, "[\\/]+$", "")
+
+Write-Host "Build Tools: $buildToolsPath"
+Write-Host "MSVC: $toolsetVersion"
+Write-Host "Compiler: $compilerPath"
+Write-Host "CMake: $cmakePath"
+Write-Host "Ninja: $ninjaPath"
+Write-Host "Windows SDK: $sdkVersion"
+
+# The marker belongs to this launcher. A build folder without a matching marker is treated
+# as a cache from another toolchain and is preserved under a timestamped backup name.
+$toolchainMarker = [ordered]@{
+    BuildTools = $buildToolsPath
+    MSVC = $toolsetVersion
+    Compiler = $compilerPath
+    CMake = $cmakePath
+    Ninja = $ninjaPath
+    WindowsSDK = $sdkVersion
+} | ConvertTo-Json -Compress
+
+$markerPath = Join-Path $buildDir $markerName
+$needsConfigure = $true
+
+if (Test-Path -LiteralPath $buildDir -PathType Container) {
+    $markerMatches = $false
+
+    if ((Test-Path -LiteralPath $markerPath -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $buildDir "CMakeCache.txt") -PathType Leaf)) {
+        $existingMarker = (Get-Content -LiteralPath $markerPath -Raw).Trim()
+        $markerMatches = [string]::Equals($existingMarker, $toolchainMarker, [StringComparison]::OrdinalIgnoreCase)
+    }
+
+    if ($markerMatches) {
+        $needsConfigure = $false
+    }
+    else {
+        $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
+        $backupBuildDir = Join-Path $projectRoot "build.previous-toolchain-$timestamp"
+        $suffix = 1
+
+        while (Test-Path -LiteralPath $backupBuildDir) {
+            $backupBuildDir = Join-Path $projectRoot "build.previous-toolchain-$timestamp-$suffix"
+            $suffix++
+        }
+
+        Write-Host "The existing build directory has no matching toolchain marker."
+        Write-Host "Preserving it as: $backupBuildDir"
+        Move-Item -LiteralPath $buildDir -Destination $backupBuildDir
+    }
+}
+
+if ($needsConfigure) {
+    New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
+
+    $configureArguments = @(
+        "-S", $projectRoot,
+        "-B", $buildDir,
+        "-G", "Ninja",
+        "-DCMAKE_MAKE_PROGRAM:FILEPATH=$ninjaPath",
+        "-DCMAKE_C_COMPILER:FILEPATH=$compilerPath",
+        "-DCMAKE_CXX_COMPILER:FILEPATH=$compilerPath",
+        "-DCMAKE_BUILD_TYPE:STRING=Debug"
+    )
+
+    Write-Host "Configuring the project with the detected MSVC Build Tools..."
+    & $cmakePath @configureArguments
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "CMake configure failed with exit code $LASTEXITCODE. The build directory is preserved for diagnosis."
+    }
+
+    Set-Content -LiteralPath $markerPath -Value $toolchainMarker -Encoding UTF8
+}
+
+$buildArguments = @("--build", $buildDir, "--config", "Debug")
+if (-not [string]::IsNullOrWhiteSpace($Target)) {
+    $buildArguments += @("--target", $Target)
+}
+
+Write-Host "Building target: $Target"
+& $cmakePath @buildArguments
+$buildExitCode = $LASTEXITCODE
+
+if ($buildExitCode -ne 0) {
+    exit $buildExitCode
+}
+
+exit 0
