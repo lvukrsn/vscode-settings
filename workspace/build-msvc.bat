@@ -7,5 +7,5 @@ if not exist "%POWERSHELL%" (
     exit /b 20
 )
 
-"%POWERSHELL%" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0build-msvc.ps1" %*
+"%POWERSHELL%" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0.vscode\build-msvc.ps1" %*
 exit /b %ERRORLEVEL%
