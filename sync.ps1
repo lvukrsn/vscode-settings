@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("main-pc", "laptop")]
+    [ValidateSet("portable", "main-pc", "laptop")]
     [string]$Profile,
 
     [string]$WorkspacePath,
@@ -24,6 +24,10 @@ if (-not (Test-Path -LiteralPath $machineFile -PathType Leaf)) {
 
 if ($WorkspacePath -and -not (Test-Path -LiteralPath $WorkspacePath -PathType Container)) {
     throw "Workspace folder does not exist: $WorkspacePath"
+}
+
+if ($WorkspacePath -and -not (Test-Path -LiteralPath (Join-Path $WorkspacePath "CMakeLists.txt") -PathType Leaf)) {
+    throw "WorkspacePath must point to the polytech_lab project root (CMakeLists.txt was not found): $WorkspacePath"
 }
 
 if ($WorkspacePath -and -not (Test-Path -LiteralPath $buildScriptSource -PathType Leaf)) {
@@ -76,6 +80,11 @@ $compilerPath = Join-Path $toolsetDirectory.FullName "bin\Hostx64\x64\cl.exe"
 
 if (-not (Test-Path -LiteralPath $compilerPath -PathType Leaf)) {
     throw "MSVC compiler was not found: $compilerPath"
+}
+
+$msvcLibraryPath = Join-Path $toolsetDirectory.FullName "lib\\x64"
+if (-not (Test-Path -LiteralPath (Join-Path $msvcLibraryPath "msvcrtd.lib") -PathType Leaf)) {
+    throw "MSVC x64 debug libraries are missing. Modify Build Tools and install the MSVC x64/x86 build tools component."
 }
 
 $sdkIncludeRoot = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\Include"
