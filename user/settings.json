@@ -13,5 +13,7 @@
     "workbench.statusBar.visible": false,
     "window.commandCenter": false,
     "workbench.colorTheme": "Noctis Bordo",
+    "workbench.editor.enablePreview": false,
+    "workbench.editor.enablePreviewFromCodeNavigation": false,
     "cmake.generator": "Ninja"
 }
