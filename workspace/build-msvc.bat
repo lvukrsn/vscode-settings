@@ -35,7 +35,44 @@ if not exist "%NINJADIR%\ninja.exe" (
 call "%VSDEVCMD%" -arch=amd64 -host_arch=amd64
 if errorlevel 1 exit /b 15
 
+if not defined VCToolsInstallDir (
+    echo ERROR: VsDevCmd did not set VCToolsInstallDir.
+    exit /b 16
+)
+
+set "COMPILER=%VCToolsInstallDir%bin\Hostx64\x64\cl.exe"
+set "NINJA=%NINJADIR%\ninja.exe"
+if not exist "%COMPILER%" (
+    echo ERROR: MSVC compiler was not found: "%COMPILER%"
+    exit /b 17
+)
+
 set "PATH=%NINJADIR%;%PATH%"
+set "COMPILER_FORWARD=%COMPILER:\=/%"
+set "NINJA_FORWARD=%NINJA:\=/%"
+
+rem If the build cache belongs to another MSVC/Ninja installation, preserve it and create a clean cache.
+if exist "%~dp0build\CMakeCache.txt" (
+    set "RESET_BUILD=0"
+    findstr /I /C:"%COMPILER_FORWARD%" "%~dp0build\CMakeCache.txt" >nul
+    if errorlevel 1 set "RESET_BUILD=1"
+    findstr /I /C:"%NINJA_FORWARD%" "%~dp0build\CMakeCache.txt" >nul
+    if errorlevel 1 set "RESET_BUILD=1"
+
+    if "%RESET_BUILD%"=="1" (
+        set "OLD_BUILD=%~dp0build.previous-toolchain-%RANDOM%"
+        echo Existing CMake cache belongs to another toolchain.
+        echo Preserving old build directory as "%OLD_BUILD%"
+        move "%~dp0build" "%OLD_BUILD%" >nul
+        if errorlevel 1 exit /b 18
+    )
+)
+
+if not exist "%~dp0build\CMakeCache.txt" (
+    echo Configuring project with the detected MSVC Build Tools...
+    "%CMAKE%" -S "%~dp0" -B "%~dp0build" -G Ninja -DCMAKE_BUILD_TYPE=Debug
+    if errorlevel 1 exit /b 19
+)
 
 if "%~1"=="" (
     set "BUILD_TARGET=all"
