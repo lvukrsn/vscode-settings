@@ -11,6 +11,9 @@
         "!**/*.cpp": true,
         "!**/*.h": true,
         "!**/*.dll": true,
-        "!**/*.lib": true
+        "!**/*.lib": true,
+        "**/.vs": true,
+        "**/.vscode": true,
+        "**/build": true
     }
 }
