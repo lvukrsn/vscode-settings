@@ -12,13 +12,12 @@ $ErrorActionPreference = "Stop"
 
 $repoRoot = $PSScriptRoot
 $userSource = Join-Path $repoRoot "user"
-$machineRoot = Join-Path $repoRoot "machines"
-$machineFile = Join-Path $machineRoot "$Profile.json"
-$buildScriptSource = Join-Path $machineRoot "$Profile.build-msvc.bat"
+$machineFile = Join-Path (Join-Path $repoRoot "machines") "$Profile.json"
 $workspaceSource = Join-Path $repoRoot "workspace"
+$buildScriptSource = Join-Path $workspaceSource "build-msvc.bat"
 $extensionsFile = Join-Path $repoRoot "extensions.txt"
 
-if (-not (Test-Path -LiteralPath $machineFile)) {
+if (-not (Test-Path -LiteralPath $machineFile -PathType Leaf)) {
     throw "Machine profile not found: $machineFile"
 }
 
@@ -27,13 +26,73 @@ if ($WorkspacePath -and -not (Test-Path -LiteralPath $WorkspacePath -PathType Co
 }
 
 if ($WorkspacePath -and -not (Test-Path -LiteralPath $buildScriptSource -PathType Leaf)) {
-    throw "Machine-specific build script not found: $buildScriptSource"
+    throw "Shared build launcher not found: $buildScriptSource"
 }
+
+# Detect a standalone Visual Studio Build Tools installation.
+# The same logic works on both machines even if the installation path or toolset version changes.
+$vswherePath = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+
+if (-not (Test-Path -LiteralPath $vswherePath -PathType Leaf)) {
+    throw "vswhere.exe was not found. Install Visual Studio Build Tools with the C++ workload first."
+}
+
+$buildToolsPath = (& $vswherePath -latest -products Microsoft.VisualStudio.Product.BuildTools -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+
+if ([string]::IsNullOrWhiteSpace($buildToolsPath)) {
+    throw "No Visual Studio Build Tools installation with the MSVC x64/x86 component was found."
+}
+
+$buildToolsPath = $buildToolsPath.Trim()
+$cmakePath = Join-Path $buildToolsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+$ninjaPath = Join-Path $buildToolsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
+$vsDevCmdPath = Join-Path $buildToolsPath "Common7\Tools\VsDevCmd.bat"
+$msvcRoot = Join-Path $buildToolsPath "VC\Tools\MSVC"
+
+foreach ($requiredPath in @($cmakePath, $ninjaPath, $vsDevCmdPath)) {
+    if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
+        throw "A required Build Tools component is missing: $requiredPath. Modify Build Tools and add C++ CMake tools."
+    }
+}
+
+if (-not (Test-Path -LiteralPath $msvcRoot -PathType Container)) {
+    throw "MSVC toolset directory was not found: $msvcRoot"
+}
+
+$toolsetDirectory = Get-ChildItem -LiteralPath $msvcRoot -Directory |
+    Sort-Object { [version]$_.Name } -Descending |
+    Select-Object -First 1
+
+if (-not $toolsetDirectory) {
+    throw "No MSVC toolset version was found in: $msvcRoot"
+}
+
+$compilerPath = Join-Path $toolsetDirectory.FullName "bin\Hostx64\x64\cl.exe"
+
+if (-not (Test-Path -LiteralPath $compilerPath -PathType Leaf)) {
+    throw "MSVC compiler was not found: $compilerPath"
+}
+
+$sdkIncludeRoot = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\Include"
+$sdkDirectory = Get-ChildItem -LiteralPath $sdkIncludeRoot -Directory |
+    Where-Object { $_.Name -match '^10\.0\.\d+\.\d+$' } |
+    Sort-Object { [version]$_.Name } -Descending |
+    Select-Object -First 1
+
+if (-not $sdkDirectory) {
+    throw "No Windows 10/11 SDK include directory was found under: $sdkIncludeRoot"
+}
+
+$sdkVersion = $sdkDirectory.Name
+
+Write-Host "Detected Build Tools: $buildToolsPath"
+Write-Host "Detected MSVC: $($toolsetDirectory.Name)"
+Write-Host "Detected Windows SDK: $sdkVersion"
 
 $commonSettings = Get-Content -LiteralPath (Join-Path $userSource "settings.json") -Raw | ConvertFrom-Json
 $machineSettings = Get-Content -LiteralPath $machineFile -Raw | ConvertFrom-Json
 
-# Merge common settings first; machine-specific values take precedence.
+# Merge common settings first; machine-specific preferences take precedence.
 $mergedSettings = [ordered]@{}
 
 foreach ($property in $commonSettings.PSObject.Properties) {
@@ -44,9 +103,24 @@ foreach ($property in $machineSettings.PSObject.Properties) {
     $mergedSettings[$property.Name] = $property.Value
 }
 
-# Validate the generated JSON before touching the current VS Code profile.
+# Inject toolchain paths detected on this computer.
+$mergedSettings["cmake.cmakePath"] = $cmakePath
+$mergedSettings["cmake.ninjaPath"] = (Split-Path -Parent $ninjaPath) + "\ninja.exe"
+$mergedSettings["C_Cpp.default.compilerPath"] = $compilerPath
+
+# Validate generated settings before touching the current VS Code profile.
 $settingsJson = $mergedSettings | ConvertTo-Json -Depth 20
 $null = $settingsJson | ConvertFrom-Json
+
+$cppProperties = Get-Content -LiteralPath (Join-Path $workspaceSource "c_cpp_properties.json") -Raw | ConvertFrom-Json
+
+foreach ($configuration in $cppProperties.configurations) {
+    $configuration.compilerPath = $compilerPath
+    $configuration.windowsSdkVersion = $sdkVersion
+}
+
+$cppPropertiesJson = $cppProperties | ConvertTo-Json -Depth 20
+$null = $cppPropertiesJson | ConvertFrom-Json
 
 $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $backupRoot = Join-Path $env:USERPROFILE "VSCode-Settings-Backups\$timestamp"
@@ -79,6 +153,7 @@ if ($WorkspacePath) {
     }
 
     $buildScriptTarget = Join-Path $WorkspacePath "build-msvc.bat"
+
     if (Test-Path -LiteralPath $buildScriptTarget) {
         New-Item -ItemType Directory -Path $workspaceBackup -Force | Out-Null
         Copy-Item -LiteralPath $buildScriptTarget -Destination (Join-Path $workspaceBackup "build-msvc.bat") -Force
@@ -86,14 +161,15 @@ if ($WorkspacePath) {
 
     New-Item -ItemType Directory -Path $vscodeTarget -Force | Out-Null
 
-    foreach ($fileName in @("settings.json", "tasks.json", "launch.json", "c_cpp_properties.json")) {
+    foreach ($fileName in @("settings.json", "tasks.json", "launch.json")) {
         Copy-Item -LiteralPath (Join-Path $workspaceSource $fileName) -Destination (Join-Path $vscodeTarget $fileName) -Force
     }
 
+    Set-Content -LiteralPath (Join-Path $vscodeTarget "c_cpp_properties.json") -Value $cppPropertiesJson -Encoding UTF8
     Copy-Item -LiteralPath $buildScriptSource -Destination $buildScriptTarget -Force
 
     Write-Host "Applied workspace configuration to: $vscodeTarget"
-    Write-Host "Applied machine-specific build launcher: $buildScriptTarget"
+    Write-Host "Applied universal Build Tools launcher to: $buildScriptTarget"
 }
 
 if ($InstallExtensions) {
