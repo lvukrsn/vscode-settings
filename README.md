@@ -63,7 +63,7 @@ The script backs up existing VS Code settings, keybindings, and workspace config
 |---|---|
 | `portable` | Neutral defaults for a new or additional device |
 | `main-pc` | Main PC UI preferences |
-| `laptop` | Laptop UI preferences, including Git Bash as the default terminal |
+| `laptop` | Laptop UI preferences, including Git Bash as the default terminal (path detected from Git for Windows) |
 
 The compiler, CMake, Ninja, and SDK paths are detected dynamically and are identical in behavior across all profiles. The `polytech_lab` source repository remains separate from this settings repository; pull it separately when you want the latest lab code.
 
