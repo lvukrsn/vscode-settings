@@ -5,23 +5,34 @@ Private repository for synchronizing the VS Code environment between the main PC
 ## Design
 
 - Shared user preferences and keyboard shortcuts live in `user/`.
-- Machine-specific paths to the installed MSVC toolchain, CMake and Ninja live in `machines/`.
-- Machine-specific `*.build-msvc.bat` files initialize the matching MSVC developer environment and invoke that machine's CMake and Ninja.
+- Machine-specific UI preferences live in `machines/`. Compiler, CMake and Ninja paths are detected automatically; they are not hardcoded in machine profiles.
+- Both computers use the same standalone Visual Studio Build Tools toolchain. The full Visual Studio IDE is not required.
+- `sync.ps1` uses Microsoft's `vswhere.exe` to detect Build Tools, MSVC, CMake, Ninja and the installed Windows SDK, then writes the detected paths into VS Code settings and `.vscode/c_cpp_properties.json`.
+- `workspace/build-msvc.bat` is shared by both computers. It detects Build Tools at runtime, initializes the x64 MSVC environment and builds with that installation's CMake and Ninja.
+- If the existing CMake cache points to a different compiler or Ninja executable, the launcher preserves the old generated build directory as `build.previous-toolchain-<number>` and configures a fresh `build` directory.
 - `workspace/` contains the shared `.vscode` configuration for the `polytech_lab` project.
-- `sync.ps1` combines shared settings with the selected machine profile, deploys the matching build launcher to the project root and can optionally install the extensions listed in `extensions.txt`.
-- The project repository ignores its local `build-msvc.bat`, so this machine-specific helper does not alter tracked project files.
+- The project repository ignores its local `build-msvc.bat`, so deploying this helper does not alter tracked project files.
 - The repository does not contain project source code, build folders, caches, tokens, passwords or VS Code session databases.
 
-## Supported profiles
+## Required toolchain on both computers
 
-| Profile | Toolchain |
+Install Visual Studio 2026 Build Tools with these components:
+
+- `Microsoft.VisualStudio.Workload.VCTools`
+- `Microsoft.VisualStudio.Component.VC.Tools.x86.x64`
+- `Microsoft.VisualStudio.Component.Windows11SDK.26100`
+- `Microsoft.VisualStudio.Component.VC.CMake.Project`
+
+The full Visual Studio IDE is not needed. Both computers must have the Build Tools C++ workload installed before applying the profile or removing another Visual Studio installation.
+
+## Machine profiles
+
+| Profile | Machine-specific preferences |
 |---|---|
-| `main-pc` | Visual Studio 2026 Build Tools (MSVC, Windows SDK, CMake, Ninja) |
-| `laptop` | Visual Studio 2026 Insiders toolchain |
+| `main-pc` | CMake file-list changes set to ask; browser title-bar control visible |
+| `laptop` | CMake file-list changes disabled; Git Bash default terminal; browser title-bar control hidden |
 
-Neither profile requires using the Visual Studio IDE as the code editor. VS Code remains the primary development environment.
-
-The profiles also keep machine-specific preferences such as the browser title-bar toggle and the preferred default terminal.
+The toolchain itself is detected dynamically, so both profiles use the same build launcher and discovery logic.
 
 ## Apply settings
 
@@ -39,9 +50,9 @@ On the laptop:
 .\sync.ps1 -Profile laptop -WorkspacePath "C:\Users\erdem\source\repos\polytech_lab"
 ```
 
-The script backs up the current VS Code user settings and keybindings. When a workspace path is supplied, it also backs up the existing `.vscode` folder and any existing root-level `build-msvc.bat`. Backups are stored under `%USERPROFILE%\VSCode-Settings-Backups\`.
+The script backs up current VS Code user settings and keybindings. When a workspace path is supplied, it also backs up the existing `.vscode` folder and any existing root-level `build-msvc.bat`. Backups are stored under `%USERPROFILE%\VSCode-Settings-Backups\`.
 
-The script changes only the VS Code user settings, the specified project's `.vscode` files and the ignored machine-local `build-msvc.bat`. It does not modify `CMakeLists.txt`, source files, build output or Git settings.
+The script changes only VS Code user settings, the specified project's `.vscode` files and the ignored machine-local `build-msvc.bat`. It does not modify `CMakeLists.txt`, source files, build output or Git settings.
 
 To install all extensions listed in `extensions.txt`, add `-InstallExtensions`:
 
@@ -53,6 +64,6 @@ Use the laptop command and profile when running on the laptop.
 
 ## Updating the configuration
 
-Edit files in `user/` for preferences that should be identical on both computers. Edit only the matching file in `machines/` for paths or preferences that differ between computers. Update the matching `*.build-msvc.bat` file when a machine's toolchain installation path changes. Edit `workspace/` for the shared C++ project configuration.
+Edit files in `user/` for preferences that should be identical on both computers. Edit only the matching file in `machines/` for device-specific UI preferences. Edit `workspace/` for shared project configuration.
 
 After pulling the latest repository changes, run the script again with the appropriate profile.
