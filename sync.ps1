@@ -15,6 +15,7 @@ $userSource = Join-Path $repoRoot "user"
 $machineFile = Join-Path (Join-Path $repoRoot "machines") "$Profile.json"
 $workspaceSource = Join-Path $repoRoot "workspace"
 $buildScriptSource = Join-Path $workspaceSource "build-msvc.bat"
+$buildPowerShellSource = Join-Path $workspaceSource "build-msvc.ps1"
 $extensionsFile = Join-Path $repoRoot "extensions.txt"
 
 if (-not (Test-Path -LiteralPath $machineFile -PathType Leaf)) {
@@ -27,6 +28,10 @@ if ($WorkspacePath -and -not (Test-Path -LiteralPath $WorkspacePath -PathType Co
 
 if ($WorkspacePath -and -not (Test-Path -LiteralPath $buildScriptSource -PathType Leaf)) {
     throw "Shared build launcher not found: $buildScriptSource"
+}
+
+if ($WorkspacePath -and -not (Test-Path -LiteralPath $buildPowerShellSource -PathType Leaf)) {
+    throw "PowerShell build orchestrator not found: $buildPowerShellSource"
 }
 
 # Detect a standalone Visual Studio Build Tools installation.
@@ -168,9 +173,12 @@ if ($WorkspacePath) {
 
     Set-Content -LiteralPath (Join-Path $vscodeTarget "c_cpp_properties.json") -Value $cppPropertiesJson -Encoding UTF8
     Copy-Item -LiteralPath $buildScriptSource -Destination $buildScriptTarget -Force
+    $buildPowerShellTarget = Join-Path $WorkspacePath "build-msvc.ps1"
+    Copy-Item -LiteralPath $buildPowerShellSource -Destination $buildPowerShellTarget -Force
 
     Write-Host "Applied workspace configuration to: $vscodeTarget"
     Write-Host "Applied universal Build Tools launcher to: $buildScriptTarget"
+    Write-Host "Applied PowerShell build orchestrator to: $buildPowerShellTarget"
 }
 
 if ($InstallExtensions) {
