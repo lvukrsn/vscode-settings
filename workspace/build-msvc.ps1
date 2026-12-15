@@ -121,6 +121,9 @@ $sdkVersion = $env:WindowsSDKVersion
 if ([string]::IsNullOrWhiteSpace($sdkVersion)) {
     throw "VsDevCmd did not define WindowsSDKVersion."
 }
+if ([string]::IsNullOrWhiteSpace($env:WindowsSdkDir)) {
+    throw "VsDevCmd did not define WindowsSdkDir."
+}
 $sdkVersion = [regex]::Replace($sdkVersion, "[\\/]+$", "")
 
 # Build an explicit, deterministic x64 library search path. Do not rely on an
@@ -150,10 +153,12 @@ Write-Host "Compiler: $compilerPath"
 Write-Host "CMake: $cmakePath"
 Write-Host "Ninja: $ninjaPath"
 Write-Host "Windows SDK: $sdkVersion"
+Write-Host "MSVC libraries: $msvcLibraryPath"
 
 # The marker belongs to this launcher. A build folder without a matching marker is treated
 # as a cache from another toolchain and is preserved under a timestamped backup name.
 $toolchainMarker = [ordered]@{
+    LauncherVersion = 2
     BuildTools = $buildToolsPath
     MSVC = $toolsetVersion
     Compiler = $compilerPath
@@ -203,7 +208,6 @@ if ($needsConfigure) {
         "-B", $buildDir,
         "-G", "Ninja",
         "-DCMAKE_MAKE_PROGRAM:FILEPATH=$ninjaPath",
-        "-DCMAKE_C_COMPILER:FILEPATH=$compilerPath",
         "-DCMAKE_CXX_COMPILER:FILEPATH=$compilerPath",
         "-DCMAKE_BUILD_TYPE:STRING=Debug"
     )
