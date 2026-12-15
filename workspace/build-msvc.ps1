@@ -5,7 +5,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$projectRoot = $PSScriptRoot
+$projectRoot = Split-Path -Parent $PSScriptRoot
 $buildDir = Join-Path $projectRoot "build"
 $markerName = ".vscode-msvc-toolchain.json"
 
