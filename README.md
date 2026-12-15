@@ -65,15 +65,16 @@ The script backs up existing VS Code settings, keybindings, and workspace config
 | `main-pc` | Main PC UI preferences |
 | `laptop` | Laptop UI preferences, including Git Bash as the default terminal |
 
-The compiler, CMake, Ninja, and SDK paths are detected dynamically and are identical in behavior across all profiles.
+The compiler, CMake, Ninja, and SDK paths are detected dynamically and are identical in behavior across all profiles. The `polytech_lab` source repository remains separate from this settings repository; pull it separately when you want the latest lab code.
 
 ## Updating an existing device
 
 Pull the latest configuration and re-apply it:
 
 ```powershell
+git -C "$HOME\source\repos\polytech_lab" pull
+git -C "$HOME\source\repos\vscode-settings" pull
 Set-Location "$HOME\source\repos\vscode-settings"
-git pull
 .\setup.ps1 -Profile portable -InstallExtensions
 ```
 
