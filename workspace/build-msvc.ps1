@@ -31,6 +31,21 @@ foreach ($path in @($vsDevCmdPath, $cmakePath, $ninjaPath)) {
     }
 }
 
+# Remove inherited developer variables from the PowerShell process as well.
+# Variables cleared by VsDevCmd do not appear in its "set" output, so they
+# must be removed before importing the fresh environment.
+$variablesToReset = @(
+    "VSCMD_VER", "VSCMD_ARG_HOST_ARCH", "VSCMD_ARG_TGT_ARCH",
+    "VSINSTALLDIR", "VisualStudioVersion", "VCINSTALLDIR", "DevEnvDir",
+    "VCToolsInstallDir", "VCToolsVersion", "WindowsSdkDir", "WindowsSDKVersion",
+    "UniversalCRTSdkDir", "UCRTVersion", "INCLUDE", "LIB", "LIBPATH",
+    "CL", "_CL_", "LINK", "_LINK_"
+)
+
+foreach ($variableName in $variablesToReset) {
+    [Environment]::SetEnvironmentVariable($variableName, $null, [EnvironmentVariableTarget]::Process)
+}
+
 # Import the developer environment established by VsDevCmd into this PowerShell process.
 $tempEnvironmentScript = Join-Path $env:TEMP ("vscode-msvc-env-" + [guid]::NewGuid().ToString("N") + ".cmd")
 $environmentScriptContent = @"
@@ -158,7 +173,7 @@ Write-Host "MSVC libraries: $msvcLibraryPath"
 # The marker belongs to this launcher. A build folder without a matching marker is treated
 # as a cache from another toolchain and is preserved under a timestamped backup name.
 $toolchainMarker = [ordered]@{
-    LauncherVersion = 2
+    LauncherVersion = 3
     BuildTools = $buildToolsPath
     MSVC = $toolsetVersion
     Compiler = $compilerPath
