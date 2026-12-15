@@ -37,6 +37,9 @@
         "**/*.log": true,
         "**/*.suo": true,
         "**/*.VC.db": true,
-        "**/*.opendb": true
+        "**/*.opendb": true,
+        "**/*.bat": true,
+        "**/*.txt": true,
+        "**/*.md": true
     }
 }
