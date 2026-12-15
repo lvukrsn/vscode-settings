@@ -5,5 +5,12 @@
     "C_Cpp.default.cppStandard": "c++20",
     "C_Cpp.default.intelliSenseMode": "windows-msvc-x64",
     "cmake.configureOnOpen": false,
-    "cmake.configureOnEdit": false
+    "cmake.configureOnEdit": false,
+    "files.exclude": {
+        "**/*": true,
+        "!**/*.cpp": true,
+        "!**/*.h": true,
+        "!**/*.dll": true,
+        "!**/*.lib": true
+    }
 }
