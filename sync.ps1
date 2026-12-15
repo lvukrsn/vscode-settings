@@ -82,7 +82,7 @@ if (-not (Test-Path -LiteralPath $compilerPath -PathType Leaf)) {
     throw "MSVC compiler was not found: $compilerPath"
 }
 
-$msvcLibraryPath = Join-Path $toolsetDirectory.FullName "lib\\x64"
+$msvcLibraryPath = Join-Path $toolsetDirectory.FullName "lib\x64"
 if (-not (Test-Path -LiteralPath (Join-Path $msvcLibraryPath "msvcrtd.lib") -PathType Leaf)) {
     throw "MSVC x64 debug libraries are missing. Modify Build Tools and install the MSVC x64/x86 build tools component."
 }
@@ -98,6 +98,12 @@ if (-not $sdkDirectory) {
 }
 
 $sdkVersion = $sdkDirectory.Name
+$sdkLibraryRoot = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\Lib\$sdkVersion"
+foreach ($sdkLibraryPath in @((Join-Path $sdkLibraryRoot "ucrt\x64"), (Join-Path $sdkLibraryRoot "um\x64"))) {
+    if (-not (Test-Path -LiteralPath $sdkLibraryPath -PathType Container)) {
+        throw "Windows SDK x64 library directory is missing: $sdkLibraryPath"
+    }
+}
 
 Write-Host "Detected Build Tools: $buildToolsPath"
 Write-Host "Detected MSVC: $($toolsetDirectory.Name)"
