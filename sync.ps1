@@ -124,7 +124,7 @@ foreach ($property in $machineSettings.PSObject.Properties) {
 }
 
 # Resolve Git Bash dynamically for the laptop profile instead of assuming
-# Git for Windows is installed in C:\\Program Files\\Git.
+# Git for Windows is installed in C:\Program Files\Git.
 if ($Profile -eq "laptop") {
     $gitBashPath = $null
     $gitCommand = Get-Command "git.exe" -ErrorAction SilentlyContinue
@@ -133,7 +133,7 @@ if ($Profile -eq "laptop") {
         $searchDirectory = Split-Path -Parent $gitCommand.Source
 
         for ($depth = 0; $depth -lt 6 -and -not [string]::IsNullOrWhiteSpace($searchDirectory); $depth++) {
-            foreach ($relativePath in @("bash.exe", "bin\\bash.exe", "usr\\bin\\bash.exe")) {
+            foreach ($relativePath in @("bash.exe", "bin\bash.exe", "usr\bin\bash.exe")) {
                 $candidate = Join-Path $searchDirectory $relativePath
 
                 if (Test-Path -LiteralPath $candidate -PathType Leaf) {
