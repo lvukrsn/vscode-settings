@@ -115,8 +115,9 @@ $null = $settingsJson | ConvertFrom-Json
 $cppProperties = Get-Content -LiteralPath (Join-Path $workspaceSource "c_cpp_properties.json") -Raw | ConvertFrom-Json
 
 foreach ($configuration in $cppProperties.configurations) {
-    $configuration.compilerPath = $compilerPath
-    $configuration.windowsSdkVersion = $sdkVersion
+    # Add or replace these properties safely; the template may not contain them yet.
+    $configuration | Add-Member -MemberType NoteProperty -Name "compilerPath" -Value $compilerPath -Force
+    $configuration | Add-Member -MemberType NoteProperty -Name "windowsSdkVersion" -Value $sdkVersion -Force
 }
 
 $cppPropertiesJson = $cppProperties | ConvertTo-Json -Depth 20
