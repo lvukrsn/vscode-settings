@@ -42,7 +42,8 @@ set
 
 try {
     Set-Content -LiteralPath $tempEnvironmentScript -Value $environmentScriptContent -Encoding ASCII
-    $environmentLines = & $env:ComSpec /d /c ('"' + $tempEnvironmentScript + '"')
+    $environmentCommand = 'call "' + $tempEnvironmentScript + '"'
+    $environmentLines = & $env:ComSpec /d /c $environmentCommand
     $environmentExitCode = $LASTEXITCODE
 }
 finally {
