@@ -18,11 +18,11 @@ if (-not (Test-Path -LiteralPath $syncScript -PathType Leaf)) {
 }
 
 # By convention, keep polytech_lab beside vscode-settings. Also support the
-# standard source\\repos location when the settings repository is elsewhere.
+# standard source\repos location when the settings repository is elsewhere.
 if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
     $candidatePaths = @(
         (Join-Path (Split-Path -Parent $repoRoot) "polytech_lab"),
-        (Join-Path $HOME "source\\repos\\polytech_lab")
+        (Join-Path $HOME "source\repos\polytech_lab")
     ) | Select-Object -Unique
 
     foreach ($candidate in $candidatePaths) {
@@ -37,7 +37,7 @@ if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
     throw @"
 Could not automatically locate the polytech_lab project.
 Clone it beside this repository or pass its path explicitly:
-  .\\setup.ps1 -WorkspacePath "D:\\Projects\\polytech_lab"
+  .\setup.ps1 -WorkspacePath "D:\Projects\polytech_lab"
 "@
 }
 
