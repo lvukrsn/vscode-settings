@@ -11,7 +11,7 @@ This private repository keeps the same VS Code environment and C++ build workflo
 - `workspace/` contains the shared project configuration and the universal MSVC build launcher.
 - `setup.ps1` finds a sibling `polytech_lab` checkout automatically, applies the selected profile, and can install the listed VS Code extensions.
 - The build launcher resets inherited Visual Studio environment variables and explicitly sets the x64 MSVC/Windows SDK library search path. This avoids stale `LIB` values from another Visual Studio installation.
-- A build directory is tagged with a toolchain marker. If it belongs to another or older toolchain, it is moved to `%LOCALAPPDATA%\\polytech_lab-build-backups\\` instead of being deleted.
+- A build directory is tagged with a toolchain marker. If it belongs to another or older toolchain, it is moved to `%LOCALAPPDATA%\polytech_lab-build-backups\` instead of being deleted.
 - CMake configure/build is managed by the shared PowerShell launcher. CMake Tools automatic configure-on-open and configure-on-edit are disabled.
 - The repository contains settings and helper scripts only; it does not contain project source code, build output, caches, tokens, passwords, or VS Code session databases.
 
@@ -30,11 +30,11 @@ The full Visual Studio IDE is not required. The Build Tools installation must in
 
 ## First-time setup on a new device
 
-Clone both repositories into the same parent folder. The default location used in these examples is `%USERPROFILE%\\source\\repos`:
+Clone both repositories into the same parent folder. The default location used in these examples is `%USERPROFILE%\source\repos`:
 
 ```powershell
-New-Item -ItemType Directory -Force "$HOME\\source\\repos" | Out-Null
-Set-Location "$HOME\\source\\repos"
+New-Item -ItemType Directory -Force "$HOME\source\repos" | Out-Null
+Set-Location "$HOME\source\repos"
 
 git clone https://github.com/lvukrsn/polytech_lab.git
 git clone https://github.com/lvukrsn/vscode-settings.git
@@ -43,19 +43,19 @@ git clone https://github.com/lvukrsn/vscode-settings.git
 Authenticate with GitHub when prompted if either repository is private. Then run the setup script from the settings repository:
 
 ```powershell
-Set-Location "$HOME\\source\\repos\\vscode-settings"
-.\\setup.ps1 -Profile portable -InstallExtensions
+Set-Location "$HOME\source\repos\vscode-settings"
+.\setup.ps1 -Profile portable -InstallExtensions
 ```
 
-By default, `setup.ps1` looks for `polytech_lab` next to `vscode-settings`, then at `$HOME\\source\\repos\\polytech_lab`. It applies VS Code user settings, creates the project's `.vscode` configuration, installs the universal `build-msvc.bat` launcher, and optionally installs extensions from `extensions.txt`.
+By default, `setup.ps1` looks for `polytech_lab` next to `vscode-settings`, then at `$HOME\source\repos\polytech_lab`. It applies VS Code user settings, creates the project's `.vscode` configuration, installs the universal `build-msvc.bat` launcher, and optionally installs extensions from `extensions.txt`.
 
 If the project is stored elsewhere, pass its actual folder:
 
 ```powershell
-.\\setup.ps1 -Profile portable -WorkspacePath "D:\\Projects\\polytech_lab" -InstallExtensions
+.\setup.ps1 -Profile portable -WorkspacePath "D:\Projects\polytech_lab" -InstallExtensions
 ```
 
-The script backs up existing VS Code settings, keybindings, and workspace configuration under `%USERPROFILE%\\VSCode-Settings-Backups\\` before replacing them.
+The script backs up existing VS Code settings, keybindings, and workspace configuration under `%USERPROFILE%\VSCode-Settings-Backups\` before replacing them.
 
 ## Profiles
 
@@ -72,9 +72,9 @@ The compiler, CMake, Ninja, and SDK paths are detected dynamically and are ident
 Pull the latest configuration and re-apply it:
 
 ```powershell
-Set-Location "$HOME\\source\\repos\\vscode-settings"
+Set-Location "$HOME\source\repos\vscode-settings"
 git pull
-.\\setup.ps1 -Profile portable -InstallExtensions
+.\setup.ps1 -Profile portable -InstallExtensions
 ```
 
 Use `-Profile main-pc` or `-Profile laptop` to apply those devices' UI preferences instead.
@@ -84,7 +84,7 @@ Use `-Profile main-pc` or `-Profile laptop` to apply those devices' UI preferenc
 For advanced use, `sync.ps1` can still be called directly:
 
 ```powershell
-.\\sync.ps1 -Profile portable -WorkspacePath "$HOME\\source\\repos\\polytech_lab"
+.\sync.ps1 -Profile portable -WorkspacePath "$HOME\source\repos\polytech_lab"
 ```
 
 After setup, open the `polytech_lab` folder in VS Code. Use `Alt+Q` to build and start the active C++ program. CMake/Ninja caches are local to each device and are never synchronized through Git.
