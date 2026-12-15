@@ -173,7 +173,7 @@ if ($WorkspacePath) {
 
     Set-Content -LiteralPath (Join-Path $vscodeTarget "c_cpp_properties.json") -Value $cppPropertiesJson -Encoding UTF8
     Copy-Item -LiteralPath $buildScriptSource -Destination $buildScriptTarget -Force
-    $buildPowerShellTarget = Join-Path $WorkspacePath "build-msvc.ps1"
+    $buildPowerShellTarget = Join-Path $vscodeTarget "build-msvc.ps1"
     Copy-Item -LiteralPath $buildPowerShellSource -Destination $buildPowerShellTarget -Force
 
     Write-Host "Applied workspace configuration to: $vscodeTarget"
