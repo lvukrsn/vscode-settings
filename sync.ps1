@@ -123,6 +123,50 @@ foreach ($property in $machineSettings.PSObject.Properties) {
     $mergedSettings[$property.Name] = $property.Value
 }
 
+# Resolve Git Bash dynamically for the laptop profile instead of assuming
+# Git for Windows is installed in C:\\Program Files\\Git.
+if ($Profile -eq "laptop") {
+    $gitBashPath = $null
+    $gitCommand = Get-Command "git.exe" -ErrorAction SilentlyContinue
+
+    if ($gitCommand) {
+        $searchDirectory = Split-Path -Parent $gitCommand.Source
+
+        for ($depth = 0; $depth -lt 6 -and -not [string]::IsNullOrWhiteSpace($searchDirectory); $depth++) {
+            foreach ($relativePath in @("bash.exe", "bin\\bash.exe", "usr\\bin\\bash.exe")) {
+                $candidate = Join-Path $searchDirectory $relativePath
+
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                    $gitBashPath = (Resolve-Path -LiteralPath $candidate).Path
+                    break
+                }
+            }
+
+            if ($gitBashPath) {
+                break
+            }
+
+            $parentDirectory = Split-Path -Parent $searchDirectory
+            if ($parentDirectory -eq $searchDirectory) {
+                break
+            }
+            $searchDirectory = $parentDirectory
+        }
+    }
+
+    if (-not $gitBashPath) {
+        throw "Git Bash was not found. Install Git for Windows or use the portable profile."
+    }
+
+    $terminalProfiles = $mergedSettings["terminal.integrated.profiles.windows"]
+    $gitBashProperty = $terminalProfiles.PSObject.Properties["Git Bash"]
+    if (-not $gitBashProperty) {
+        throw "The laptop profile does not define a Git Bash terminal profile."
+    }
+
+    $gitBashProperty.Value | Add-Member -MemberType NoteProperty -Name "path" -Value $gitBashPath -Force
+}
+
 # Inject toolchain paths detected on this computer.
 $mergedSettings["cmake.cmakePath"] = $cmakePath
 $mergedSettings["cmake.ninjaPath"] = $ninjaPath
