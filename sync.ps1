@@ -30,7 +30,7 @@ if ($WorkspacePath -and -not (Test-Path -LiteralPath $buildScriptSource -PathTyp
 }
 
 # Detect a standalone Visual Studio Build Tools installation.
-# The same logic works on both machines even if the installation path or toolset version changes.
+# The same logic works on both computers regardless of the installation directory or toolset version.
 $vswherePath = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
 
 if (-not (Test-Path -LiteralPath $vswherePath -PathType Leaf)) {
@@ -92,7 +92,7 @@ Write-Host "Detected Windows SDK: $sdkVersion"
 $commonSettings = Get-Content -LiteralPath (Join-Path $userSource "settings.json") -Raw | ConvertFrom-Json
 $machineSettings = Get-Content -LiteralPath $machineFile -Raw | ConvertFrom-Json
 
-# Merge common settings first; machine-specific preferences take precedence.
+# Merge common preferences first; machine-specific preferences take precedence.
 $mergedSettings = [ordered]@{}
 
 foreach ($property in $commonSettings.PSObject.Properties) {
@@ -105,7 +105,7 @@ foreach ($property in $machineSettings.PSObject.Properties) {
 
 # Inject toolchain paths detected on this computer.
 $mergedSettings["cmake.cmakePath"] = $cmakePath
-$mergedSettings["cmake.ninjaPath"] = (Split-Path -Parent $ninjaPath) + "\ninja.exe"
+$mergedSettings["cmake.ninjaPath"] = $ninjaPath
 $mergedSettings["C_Cpp.default.compilerPath"] = $compilerPath
 
 # Validate generated settings before touching the current VS Code profile.
