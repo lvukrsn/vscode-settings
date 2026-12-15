@@ -13,6 +13,7 @@ This private repository keeps the same VS Code environment and C++ build workflo
 - The build launcher resets inherited Visual Studio environment variables and explicitly sets the x64 MSVC/Windows SDK library search path. This avoids stale `LIB` values from another Visual Studio installation.
 - A build directory is tagged with a toolchain marker. If it belongs to another or older toolchain, it is moved to `%LOCALAPPDATA%\polytech_lab-build-backups\` instead of being deleted.
 - CMake configure/build is managed by the shared PowerShell launcher. CMake Tools automatic configure-on-open and configure-on-edit are disabled.
+- The build task does not publish compiler output through a persistent task problem matcher. The C/C++ IntelliSense extension provides live editor/Problems diagnostics as code changes; raw MSVC build output is shown in the task terminal, which waits for acknowledgement on failure and closes after completion.
 - The repository contains settings and helper scripts only; it does not contain project source code, build output, caches, tokens, passwords, or VS Code session databases.
 
 ## Requirements on each Windows device
