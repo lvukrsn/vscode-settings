@@ -8,7 +8,7 @@
     "editor.unicodeHighlight.allowedLocales": {
         "ru": true
     },
-    "debug.onTaskErrors": "debugAnyway",
+    "debug.onTaskErrors": "abort",
     "workbench.activityBar.location": "hidden",
     "workbench.statusBar.visible": false,
     "window.commandCenter": false,
