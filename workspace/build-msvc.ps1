@@ -125,10 +125,10 @@ $sdkVersion = [regex]::Replace($sdkVersion, "[\\/]+$", "")
 
 # Build an explicit, deterministic x64 library search path. Do not rely on an
 # inherited LIB value, which can point to a removed Community/Insiders instance.
-$msvcLibraryPath = Join-Path $toolsetDirectory.FullName "lib\\x64"
-$sdkLibraryRoot = Join-Path $env:WindowsSdkDir "Lib\\$sdkVersion"
-$ucrtLibraryPath = Join-Path $sdkLibraryRoot "ucrt\\x64"
-$umLibraryPath = Join-Path $sdkLibraryRoot "um\\x64"
+$msvcLibraryPath = Join-Path $toolsetDirectory.FullName "lib\x64"
+$sdkLibraryRoot = Join-Path $env:WindowsSdkDir "Lib\$sdkVersion"
+$ucrtLibraryPath = Join-Path $sdkLibraryRoot "ucrt\x64"
+$umLibraryPath = Join-Path $sdkLibraryRoot "um\x64"
 $libraryPaths = @($msvcLibraryPath, $ucrtLibraryPath, $umLibraryPath)
 
 foreach ($libraryPath in $libraryPaths) {
