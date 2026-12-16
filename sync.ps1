@@ -71,6 +71,88 @@ function Get-CurlExecutablePath {
     return $null
 }
 
+
+function ConvertTo-MosPolytechProcessArgument {
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Argument)
+
+    # Quote an argument using the Windows command-line escaping rules.
+    $builder = New-Object System.Text.StringBuilder
+    $backslash = [string][char]92
+    $backslashCount = 0
+
+    [void]$builder.Append('"')
+    foreach ($character in $Argument.ToCharArray()) {
+        if ([int]$character -eq 92) {
+            $backslashCount++
+            continue
+        }
+
+        if ([int]$character -eq 34) {
+            if ($backslashCount -gt 0) {
+                [void]$builder.Append($backslash * (2 * $backslashCount + 1))
+            }
+            else {
+                [void]$builder.Append($backslash)
+            }
+            [void]$builder.Append('"')
+            $backslashCount = 0
+            continue
+        }
+
+        if ($backslashCount -gt 0) {
+            [void]$builder.Append($backslash * $backslashCount)
+            $backslashCount = 0
+        }
+        [void]$builder.Append($character)
+    }
+
+    if ($backslashCount -gt 0) {
+        [void]$builder.Append($backslash * (2 * $backslashCount))
+    }
+    [void]$builder.Append('"')
+    return $builder.ToString()
+}
+
+function Invoke-MosPolytechCurl {
+    param(
+        [Parameter(Mandatory = $true)][string]$ExecutablePath,
+        [Parameter(Mandatory = $true)][string[]]$Arguments
+    )
+
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $ExecutablePath
+    $startInfo.Arguments = (($Arguments | ForEach-Object {
+        ConvertTo-MosPolytechProcessArgument -Argument ([string]$_)
+    }) -join " ")
+    $startInfo.UseShellExecute = $false
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.CreateNoWindow = $true
+
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+
+    try {
+        if (-not $process.Start()) {
+            throw "Could not start curl.exe: $ExecutablePath"
+        }
+
+        # Read both redirected streams asynchronously to avoid pipe deadlocks.
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        $process.WaitForExit()
+
+        return [pscustomobject]@{
+            ExitCode = $process.ExitCode
+            StandardOutput = $stdoutTask.Result
+            StandardError = $stderrTask.Result
+        }
+    }
+    finally {
+        $process.Dispose()
+    }
+}
+
 $curlExePath = Get-CurlExecutablePath
 
 if (-not [string]::IsNullOrWhiteSpace($OfflineRoot)) {
@@ -377,9 +459,14 @@ if (-not $clangdIsValid) {
             }
             $archivePath = Join-Path $temporaryRoot "clangd-windows-$clangdVersion.zip"
             Write-Host "Downloading official clangd $clangdVersion..."
-            & $curlExePath -fL --retry 2 --connect-timeout 20 --max-time 900 -o $archivePath $clangdArchiveUrl
-            if ($LASTEXITCODE -ne 0) {
-                throw "clangd download failed with curl exit code $LASTEXITCODE."
+            $curlResult = Invoke-MosPolytechCurl -ExecutablePath $curlExePath -Arguments @(
+                "-fL", "--silent", "--show-error", "--retry", "2",
+                "--connect-timeout", "20", "--max-time", "900",
+                "-o", $archivePath, $clangdArchiveUrl
+            )
+            if ($curlResult.ExitCode -ne 0) {
+                $curlError = ([string]$curlResult.StandardError).Trim()
+                throw "clangd download failed with curl exit code $($curlResult.ExitCode). $curlError"
             }
 
             $actualSha256 = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
@@ -581,9 +668,14 @@ if ($InstallExtensions) {
 
         try {
             Write-Host "Downloading $extensionId@$extensionVersion..."
-            & $curlExePath -fL --compressed --retry 2 --connect-timeout 20 --max-time 1800 -o $downloadPath $extensionUrl
-            if ($LASTEXITCODE -ne 0) {
-                throw "Download failed for $extensionId (curl exit code $LASTEXITCODE)."
+            $curlResult = Invoke-MosPolytechCurl -ExecutablePath $curlExePath -Arguments @(
+                "-fL", "--compressed", "--silent", "--show-error", "--retry", "2",
+                "--connect-timeout", "20", "--max-time", "1800",
+                "-o", $downloadPath, $extensionUrl
+            )
+            if ($curlResult.ExitCode -ne 0) {
+                $curlError = ([string]$curlResult.StandardError).Trim()
+                throw "Download failed for $extensionId (curl exit code $($curlResult.ExitCode)). $curlError"
             }
 
             $stream = [System.IO.File]::OpenRead($downloadPath)
