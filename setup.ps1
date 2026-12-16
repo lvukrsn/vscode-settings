@@ -121,7 +121,7 @@ function Install-WinGetPackage {
 Write-Host "=== Universal VS Code environment setup ===" -ForegroundColor Cyan
 
 if (-not [Environment]::Is64BitOperatingSystem) {
-    throw "This setup requires Windows 11 x64 or newer."
+    throw "This setup requires Windows 10/11 x64."
 }
 
 $nativeArchitecture = $env:PROCESSOR_ARCHITEW6432
@@ -137,9 +137,14 @@ if ([Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
 }
 
 $detectedWindowsVersion = [Environment]::OSVersion.Version
-if ($detectedWindowsVersion.Major -lt 10 -or
-    ($detectedWindowsVersion.Major -eq 10 -and $detectedWindowsVersion.Build -lt 22000)) {
-    throw "This setup requires Windows 11 x64 or newer. Detected build: $($detectedWindowsVersion.Build)"
+if ($detectedWindowsVersion.Major -ne 10 -or $detectedWindowsVersion.Build -lt 18363) {
+    throw "This setup requires Windows 10 version 1909 (build 18363) or newer, or Windows 11 x64. Detected build: $($detectedWindowsVersion.Build)"
+}
+
+# The current OfflineKit contains the Visual Studio 2026 Build Tools layout and
+# remains Windows 11-only. The online installer selects VS 2022 Build Tools on Windows 10.
+if (-not [string]::IsNullOrWhiteSpace($OfflineRoot) -and $detectedWindowsVersion.Build -lt 22000) {
+    throw "This OfflineKit currently supports Windows 11 only. On Windows 10, use the online install-all.ps1 launcher instead."
 }
 
 $repoRoot = $PSScriptRoot
