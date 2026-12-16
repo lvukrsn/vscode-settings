@@ -545,10 +545,6 @@ try {
 
     Assert-SupportedWindowsX64
 
-    if (-not (Get-Command "curl.exe" -ErrorAction SilentlyContinue)) {
-        throw "curl.exe is not available. This installer requires the Windows 10/11 curl.exe component used by sync.ps1."
-    }
-
     if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
         Write-Host "No WorkspacePath supplied. Existing polytech_lab folders will be detected automatically; otherwise only the user environment is configured."
     }
@@ -567,6 +563,39 @@ try {
     if (-not (Get-Command "git.exe" -ErrorAction SilentlyContinue)) {
         throw "Git was installed but git.exe is not available in PATH. Reopen PowerShell and run install-all.ps1 again."
     }
+
+    # Git for Windows ships curl.exe in its own runtime directories. Add those
+    # directories to this process PATH so Windows 10 hosts without system curl work.
+    $gitBashPath = Get-GitBashPath
+    if ($gitBashPath) {
+        $gitBashDirectory = Split-Path -Parent $gitBashPath
+        $gitRoot = Split-Path -Parent $gitBashDirectory
+        if ((Split-Path -Leaf $gitRoot) -ieq "usr") {
+            $gitRoot = Split-Path -Parent $gitRoot
+        }
+
+        $gitRuntimeDirectories = @(
+            (Join-Path $gitRoot "cmd"),
+            (Join-Path $gitRoot "bin"),
+            (Join-Path $gitRoot "mingw64\bin"),
+            (Join-Path $gitRoot "usr\bin")
+        )
+
+        $env:Path = (@($gitRuntimeDirectories + @($env:Path -split ";") | Where-Object {
+            $_ -and (Test-Path -LiteralPath $_ -PathType Container)
+        } | Select-Object -Unique) -join ";")
+    }
+
+    $curlCommand = Get-Command "curl.exe" -ErrorAction SilentlyContinue
+    if (-not $curlCommand -or -not $curlCommand.Source) {
+        throw "curl.exe was not found in Windows or the Git for Windows installation. Git installation succeeded, but its curl runtime is unavailable."
+    }
+
+    $curlVersionOutput = & $curlCommand.Source --version 2>&1 | Select-Object -First 1
+    if ($LASTEXITCODE -ne 0) {
+        throw "The detected curl.exe could not start: $($curlCommand.Source)"
+    }
+    Write-Host "Detected download tool: $curlVersionOutput ($($curlCommand.Source))" -ForegroundColor Green
 
     $resolvedRepository = Get-LocalRepository
 
