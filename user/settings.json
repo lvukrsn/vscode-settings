@@ -81,5 +81,9 @@
         "**/*.user": true,
         "**/*.sdf": true,
         "**/*.cache": true
-    }
+    },
+    "explorer.openEditors.visible": 20,
+    "explorer.openEditors.sortOrder": "editorOrder",
+    "workbench.editor.pinnedTabsOnSeparateRow": true,
+    "workbench.editor.pinnedTabSizing": "compact"
 }
