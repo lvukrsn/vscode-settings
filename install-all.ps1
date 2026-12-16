@@ -176,7 +176,7 @@ function Get-CompleteBuildToolsPath {
             continue
         }
 
-        # Windows 10 uses the supported Visual Studio 2022 (17.x) toolchain.
+        # Windows 10 uses the Visual Studio 2022 (17.x) toolchain for compatibility.
         if ($isWindows10Host -and $instanceVersion.Major -ne 17) {
             continue
         }
