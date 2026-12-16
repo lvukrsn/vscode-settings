@@ -99,11 +99,17 @@ function Get-VerifiedDownload {
 function Get-GitBashPath {
     $programFiles = [Environment]::GetFolderPath("ProgramFiles")
     $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+    if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
+        $programFilesX86 = [Environment]::GetFolderPath("ProgramFilesX86")
+    }
+
     $candidates = @(
         (Join-Path $programFiles "Git\bin\bash.exe"),
         (Join-Path $programFiles "Git\usr\bin\bash.exe"),
         (Join-Path $programFilesX86 "Git\bin\bash.exe"),
-        (Join-Path $env:LOCALAPPDATA "Programs\Git\bin\bash.exe")
+        (Join-Path $programFilesX86 "Git\usr\bin\bash.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Git\bin\bash.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Git\usr\bin\bash.exe")
     )
 
     foreach ($candidate in $candidates) {
@@ -641,12 +647,23 @@ try {
         return
     }
 
-    $gitCommandDirectory = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Git\cmd"
-    $gitBinDirectory = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Git\bin"
+    $gitBashPath = Get-GitBashPath
+    if (-not $gitBashPath) {
+        throw "Git for Windows is installed, but Git Bash could not be located."
+    }
+
+    $gitBashDirectory = Split-Path -Parent $gitBashPath
+    $gitRoot = Split-Path -Parent $gitBashDirectory
+    if ((Split-Path -Leaf $gitRoot) -ieq "usr") {
+        $gitRoot = Split-Path -Parent $gitRoot
+    }
+
+    $gitCommandDirectory = Join-Path $gitRoot "cmd"
+    $gitBinDirectory = Join-Path $gitRoot "bin"
     $env:Path = (@($gitCommandDirectory, $gitBinDirectory, $env:Path) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | Select-Object -Unique) -join ";"
 
     if (-not (Get-Command "git.exe" -ErrorAction SilentlyContinue)) {
-        throw "Git was installed but git.exe is not available in PATH. Reopen PowerShell and run install-all.ps1 again."
+        throw "Git for Windows was found at '$gitRoot', but git.exe is not available under its cmd/bin directories. Check the Git installation."
     }
 
     # Resolve curl.exe without adding Git's private runtime directories to PATH.
