@@ -261,6 +261,19 @@ else {
         $detectedInstances = @()
     }
 
+    # On Windows 10, also inspect the known VS 2022 Build Tools path directly.
+    # This avoids making a valid installation depend on vswhere JSON stdout parsing.
+    if ($isWindows10Host) {
+        $knownVs2022Root = Join-Path $programFilesX86 "Microsoft Visual Studio\2022\BuildTools"
+        if (Test-Path -LiteralPath $knownVs2022Root -PathType Container) {
+            $knownVs2022Instance = [pscustomobject]@{
+                installationVersion = "17.0.0.0"
+                installationPath = $knownVs2022Root
+            }
+            $detectedInstances = @($knownVs2022Instance) + @($detectedInstances)
+        }
+    }
+
     foreach ($detectedInstance in $detectedInstances) {
         try {
             $instanceVersion = [version]$detectedInstance.installationVersion
