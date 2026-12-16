@@ -113,7 +113,7 @@ function ConvertTo-MosPolytechProcessArgument {
     return $builder.ToString()
 }
 
-function Invoke-MosPolytechCurl {
+function Invoke-MosPolytechProcess {
     param(
         [Parameter(Mandatory = $true)][string]$ExecutablePath,
         [Parameter(Mandatory = $true)][string[]]$Arguments
@@ -134,7 +134,7 @@ function Invoke-MosPolytechCurl {
 
     try {
         if (-not $process.Start()) {
-            throw "Could not start curl.exe: $ExecutablePath"
+            throw "Could not start executable: $ExecutablePath"
         }
 
         # Read both redirected streams asynchronously to avoid pipe deadlocks.
@@ -239,13 +239,16 @@ else {
     # Search all Visual Studio editions (Community, Professional, Enterprise, and Build Tools).
     # The required C++ component filter prevents selecting an instance without MSVC.
     # Search all Visual Studio editions. Windows 10 uses the supported VS 2022 (17.x) toolchain.
-    $detectedOutput = @(
-        & $vswherePath -all -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json 2>$null
+    $vswhereResult = Invoke-MosPolytechProcess -ExecutablePath $vswherePath -Arguments @(
+        "-all", "-products", "*",
+        "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+        "-format", "json"
     )
 
-    if ($LASTEXITCODE -eq 0 -and $detectedOutput.Count -gt 0) {
+    if ($vswhereResult.ExitCode -eq 0 -and
+        -not [string]::IsNullOrWhiteSpace([string]$vswhereResult.StandardOutput)) {
         try {
-            $detectedInstances = @(($detectedOutput -join [Environment]::NewLine) | ConvertFrom-Json)
+            $detectedInstances = @(([string]$vswhereResult.StandardOutput) | ConvertFrom-Json)
             $detectedInstances = @($detectedInstances | Sort-Object {
                 try { [version]$_.installationVersion } catch { [version]"0.0" }
             } -Descending)
@@ -466,7 +469,7 @@ if (-not $clangdIsValid) {
             }
             $archivePath = Join-Path $temporaryRoot "clangd-windows-$clangdVersion.zip"
             Write-Host "Downloading official clangd $clangdVersion..."
-            $curlResult = Invoke-MosPolytechCurl -ExecutablePath $curlExePath -Arguments @(
+            $curlResult = Invoke-MosPolytechProcess -ExecutablePath $curlExePath -Arguments @(
                 "-fL", "--silent", "--show-error", "--retry", "2",
                 "--connect-timeout", "20", "--max-time", "900",
                 "-o", $archivePath, $clangdArchiveUrl
@@ -682,7 +685,7 @@ if ($InstallExtensions) {
 
         try {
             Write-Host "Downloading $extensionId@$extensionVersion..."
-            $curlResult = Invoke-MosPolytechCurl -ExecutablePath $curlExePath -Arguments @(
+            $curlResult = Invoke-MosPolytechProcess -ExecutablePath $curlExePath -Arguments @(
                 "-fL", "--compressed", "--silent", "--show-error", "--retry", "2",
                 "--connect-timeout", "20", "--max-time", "1800",
                 "-o", $downloadPath, $extensionUrl
@@ -854,10 +857,9 @@ if (-not $gitBashPath -and $gitCommand -and $gitCommand.Source) {
     }
 
     if (-not $gitBashPath) {
-        $execPathOutput = @(& $gitPath --exec-path 2>$null)
-        $execPathExitCode = $LASTEXITCODE
-        $execPath = ($execPathOutput -join [Environment]::NewLine).Trim()
-        if ($execPathExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($execPath)) {
+        $execPathResult = Invoke-MosPolytechProcess -ExecutablePath $gitPath -Arguments @("--exec-path")
+        $execPath = ([string]$execPathResult.StandardOutput).Trim()
+        if ($execPathResult.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($execPath)) {
             $gitRoot = $execPath.Trim()
             for ($level = 0; $level -lt 3; $level++) {
                 $gitRoot = Split-Path -Parent $gitRoot
