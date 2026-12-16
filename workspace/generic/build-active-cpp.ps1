@@ -162,7 +162,7 @@ $outputPdb = Join-Path $sourceDirectory ($baseName + ".pdb")
 $tempObjectDirectory = Join-Path $env:TEMP ("MosPolytech-ActiveCpp-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tempObjectDirectory -Force | Out-Null
 
-# Add a startup translation unit that configures both the Windows console
+# Add a startup translation unit that configures the Windows console
 # code pages and the UCRT multibyte locale before user code starts.
 # The "lib" initialization segment runs after CRT initialization but before
 # ordinary user global constructors (MSVC init_seg ordering).
