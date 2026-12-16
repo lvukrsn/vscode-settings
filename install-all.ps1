@@ -539,6 +539,10 @@ function Install-VisualStudioBuildTools {
 function Get-LocalRepository {
     if (Test-Path -LiteralPath (Join-Path $localRepository ".git") -PathType Container) {
         $currentBranch = (& git.exe -C $localRepository branch --show-current 2>$null | Select-Object -First 1)
+        $branchExitCode = $LASTEXITCODE
+        if ($branchExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($currentBranch)) {
+            throw "Could not read the branch of the existing configuration repository: $localRepository (git exit code $branchExitCode)"
+        }
         if ($currentBranch.Trim() -ne $repositoryBranch) {
             throw "A repository already exists at $localRepository on branch '$currentBranch'. Expected '$repositoryBranch'. Move it or choose another directory."
         }
