@@ -1,10 +1,5 @@
 param(
-    [Parameter(Mandatory = $true)]
-    [ValidateSet("portable", "main-pc", "laptop")]
-    [string]$Profile,
-
     [string]$WorkspacePath,
-
     [switch]$InstallExtensions
 )
 
@@ -12,75 +7,165 @@ $ErrorActionPreference = "Stop"
 
 $repoRoot = $PSScriptRoot
 $userSource = Join-Path $repoRoot "user"
-$machineFile = Join-Path (Join-Path $repoRoot "machines") "$Profile.json"
 $workspaceSource = Join-Path $repoRoot "workspace"
 $buildScriptSource = Join-Path $workspaceSource "build-msvc.bat"
 $buildPowerShellSource = Join-Path $workspaceSource "build-msvc.ps1"
 $extensionsFile = Join-Path $repoRoot "extensions.txt"
 
-if (-not (Test-Path -LiteralPath $machineFile -PathType Leaf)) {
-    throw "Machine profile not found: $machineFile"
-}
-
-if ($WorkspacePath -and -not (Test-Path -LiteralPath $WorkspacePath -PathType Container)) {
-    throw "Workspace folder does not exist: $WorkspacePath"
-}
-
-if ($WorkspacePath -and -not (Test-Path -LiteralPath (Join-Path $WorkspacePath "CMakeLists.txt") -PathType Leaf)) {
-    throw "WorkspacePath must point to the polytech_lab project root (CMakeLists.txt was not found): $WorkspacePath"
-}
-
-if ($WorkspacePath -and -not (Test-Path -LiteralPath $buildScriptSource -PathType Leaf)) {
-    throw "Shared build launcher not found: $buildScriptSource"
-}
-
-if ($WorkspacePath -and -not (Test-Path -LiteralPath $buildPowerShellSource -PathType Leaf)) {
-    throw "PowerShell build orchestrator not found: $buildPowerShellSource"
-}
-
-# Detect a standalone Visual Studio Build Tools installation.
-# The same logic works on both computers regardless of the installation directory or toolset version.
-$vswherePath = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-
-if (-not (Test-Path -LiteralPath $vswherePath -PathType Leaf)) {
-    throw "vswhere.exe was not found. Install Visual Studio Build Tools with the C++ workload first."
-}
-
-$buildToolsPath = (& $vswherePath -latest -products Microsoft.VisualStudio.Product.BuildTools -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
-
-if ([string]::IsNullOrWhiteSpace($buildToolsPath)) {
-    throw "No Visual Studio Build Tools installation with the MSVC x64/x86 component was found."
-}
-
-$buildToolsPath = $buildToolsPath.Trim()
-$cmakePath = Join-Path $buildToolsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
-$ninjaPath = Join-Path $buildToolsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
-$vsDevCmdPath = Join-Path $buildToolsPath "Common7\Tools\VsDevCmd.bat"
-$msvcRoot = Join-Path $buildToolsPath "VC\Tools\MSVC"
-
-foreach ($requiredPath in @($cmakePath, $ninjaPath, $vsDevCmdPath)) {
-    if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
-        throw "A required Build Tools component is missing: $requiredPath. Modify Build Tools and add C++ CMake tools."
+foreach ($requiredFile in @(
+    (Join-Path $userSource "settings.json"),
+    (Join-Path $userSource "keybindings.json"),
+    $extensionsFile
+)) {
+    if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
+        throw "Required configuration file was not found: $requiredFile"
     }
 }
 
-if (-not (Test-Path -LiteralPath $msvcRoot -PathType Container)) {
-    throw "MSVC toolset directory was not found: $msvcRoot"
+if ($WorkspacePath) {
+    if (-not (Test-Path -LiteralPath $WorkspacePath -PathType Container)) {
+        throw "Workspace folder does not exist: $WorkspacePath"
+    }
+
+    if (-not (Test-Path -LiteralPath (Join-Path $WorkspacePath "CMakeLists.txt") -PathType Leaf)) {
+        throw "WorkspacePath must point to a project root containing CMakeLists.txt: $WorkspacePath"
+    }
+
+    foreach ($requiredFile in @($buildScriptSource, $buildPowerShellSource)) {
+        if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
+            throw "Shared workspace build script was not found: $requiredFile"
+        }
+    }
+
+    $WorkspacePath = (Resolve-Path -LiteralPath $WorkspacePath).Path
 }
 
-$toolsetDirectory = Get-ChildItem -LiteralPath $msvcRoot -Directory |
-    Sort-Object { [version]$_.Name } -Descending |
-    Select-Object -First 1
-
-if (-not $toolsetDirectory) {
-    throw "No MSVC toolset version was found in: $msvcRoot"
+# Detect the required Visual Studio Build Tools C++ toolchain.
+# This script intentionally does not install Build Tools, MSVC, Windows SDK, CMake, or Ninja.
+$missingComponents = [System.Collections.Generic.List[string]]::new()
+$programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
+    $programFilesX86 = [Environment]::GetFolderPath("ProgramFiles")
 }
 
-$compilerPath = Join-Path $toolsetDirectory.FullName "bin\Hostx64\x64\cl.exe"
+$vswhereCandidates = @(
+    (Join-Path $programFilesX86 "Microsoft Visual Studio\Installer\vswhere.exe"),
+    (Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Microsoft Visual Studio\Installer\vswhere.exe")
+) | Select-Object -Unique
 
-if (-not (Test-Path -LiteralPath $compilerPath -PathType Leaf)) {
-    throw "MSVC compiler was not found: $compilerPath"
+$vswherePath = $vswhereCandidates | Where-Object {
+    Test-Path -LiteralPath $_ -PathType Leaf
+} | Select-Object -First 1
+
+$buildToolsPath = $null
+if (-not $vswherePath) {
+    $missingComponents.Add("Visual Studio Build Tools Installer (vswhere.exe) was not found.")
 }
+else {
+    $detectedPath = (& $vswherePath -latest -products Microsoft.VisualStudio.Product.BuildTools -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null | Select-Object -First 1)
+    if (-not [string]::IsNullOrWhiteSpace($detectedPath)) {
+        $buildToolsPath = $detectedPath.Trim()
+    }
+    else {
+        $missingComponents.Add("Visual Studio Build Tools with the MSVC x64/x86 C++ build tools component.")
+    }
+}
+
+$cmakePath = $null
+$ninjaPath = $null
+$vsDevCmdPath = $null
+$toolsetDirectory = $null
+$compilerPath = $null
+$msvcLibraryPath = $null
+
+if ($buildToolsPath) {
+    $vsDevCmdPath = Join-Path $buildToolsPath "Common7\Tools\VsDevCmd.bat"
+    $cmakePath = Join-Path $buildToolsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+    $ninjaPath = Join-Path $buildToolsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
+    $msvcRoot = Join-Path $buildToolsPath "VC\Tools\MSVC"
+
+    if (-not (Test-Path -LiteralPath $vsDevCmdPath -PathType Leaf)) {
+        $missingComponents.Add("VsDevCmd.bat (Visual Studio Build Tools C++ workload).")
+    }
+    if (-not (Test-Path -LiteralPath $cmakePath -PathType Leaf)) {
+        $missingComponents.Add("CMake for Windows (add the 'C++ CMake tools for Windows' component).")
+    }
+    if (-not (Test-Path -LiteralPath $ninjaPath -PathType Leaf)) {
+        $missingComponents.Add("Ninja (add the 'C++ CMake tools for Windows' component).")
+    }
+
+    if (-not (Test-Path -LiteralPath $msvcRoot -PathType Container)) {
+        $missingComponents.Add("MSVC toolset directory under $msvcRoot.")
+    }
+    else {
+        $toolsetDirectory = Get-ChildItem -LiteralPath $msvcRoot -Directory |
+            Sort-Object { [version]$_.Name } -Descending |
+            Select-Object -First 1
+
+        if (-not $toolsetDirectory) {
+            $missingComponents.Add("An installed MSVC x64 toolset under $msvcRoot.")
+        }
+        else {
+            $compilerPath = Join-Path $toolsetDirectory.FullName "bin\Hostx64\x64\cl.exe"
+            $msvcLibraryPath = Join-Path $toolsetDirectory.FullName "lib\x64"
+
+            if (-not (Test-Path -LiteralPath $compilerPath -PathType Leaf)) {
+                $missingComponents.Add("MSVC x64 compiler cl.exe: $compilerPath.")
+            }
+            if (-not (Test-Path -LiteralPath (Join-Path $msvcLibraryPath "msvcrtd.lib") -PathType Leaf)) {
+                $missingComponents.Add("MSVC x64 debug runtime library msvcrtd.lib under $msvcLibraryPath.")
+            }
+        }
+    }
+}
+
+$sdkIncludeRoot = Join-Path $programFilesX86 "Windows Kits\10\Include"
+$sdkDirectory = $null
+if (Test-Path -LiteralPath $sdkIncludeRoot -PathType Container) {
+    $sdkDirectory = Get-ChildItem -LiteralPath $sdkIncludeRoot -Directory |
+        Where-Object { $_.Name -match '^10\.0\.\d+\.\d+$' } |
+        Sort-Object { [version]$_.Name } -Descending |
+        Select-Object -First 1
+}
+
+$sdkVersion = $null
+if (-not $sdkDirectory) {
+    $missingComponents.Add("Windows 10/11 SDK headers under $sdkIncludeRoot.")
+}
+else {
+    $sdkVersion = $sdkDirectory.Name
+    $sdkLibraryRoot = Join-Path $programFilesX86 "Windows Kits\10\Lib\$sdkVersion"
+
+    foreach ($sdkLibraryPath in @(
+        (Join-Path $sdkLibraryRoot "ucrt\x64"),
+        (Join-Path $sdkLibraryRoot "um\x64")
+    )) {
+        if (-not (Test-Path -LiteralPath $sdkLibraryPath -PathType Container)) {
+            $missingComponents.Add("Windows SDK x64 library directory: $sdkLibraryPath.")
+        }
+    }
+}
+
+if ($missingComponents.Count -gt 0) {
+    $missingText = ($missingComponents | ForEach-Object { "  - $_" }) -join [Environment]::NewLine
+    $message = @"
+Required C++ build components are missing or incomplete:
+$missingText
+
+Install or modify 'Visual Studio Build Tools' in Visual Studio Installer.
+Select the C++ build tools workload and ensure that MSVC x64/x86 build tools,
+a Windows 10/11 SDK, and 'C++ CMake tools for Windows' are selected.
+The setup script does not install these components. After installing them,
+run .\setup.ps1 again.
+"@
+    throw $message
+}
+
+Write-Host "Detected Build Tools: $buildToolsPath"
+Write-Host "Detected MSVC: $($toolsetDirectory.Name)"
+Write-Host "Detected Windows SDK: $sdkVersion"
+Write-Host "Detected CMake: $cmakePath"
+Write-Host "Detected Ninja: $ninjaPath"
 
 # Install a pinned official clangd release and verify its publisher-provided SHA-256 digest.
 $clangdVersion = "23.1.0"
@@ -189,51 +274,71 @@ Write-Host "Detected MSVC: $($toolsetDirectory.Name)"
 Write-Host "Detected Windows SDK: $sdkVersion"
 
 $commonSettings = Get-Content -LiteralPath (Join-Path $userSource "settings.json") -Raw | ConvertFrom-Json
-$machineSettings = Get-Content -LiteralPath $machineFile -Raw | ConvertFrom-Json
 
-# Merge common preferences first; machine-specific preferences take precedence.
+# Use one shared settings file on every machine; no device-specific profiles are applied.
 $mergedSettings = [ordered]@{}
-
 foreach ($property in $commonSettings.PSObject.Properties) {
     $mergedSettings[$property.Name] = $property.Value
 }
 
-foreach ($property in $machineSettings.PSObject.Properties) {
-    $mergedSettings[$property.Name] = $property.Value
-}
-
-# Resolve Git Bash for every device profile. Git Bash is the default integrated
-# terminal on the main PC, laptop, and portable profile; do not hardcode its path.
+# Resolve Git Bash from Git for Windows, including non-default installation directories.
 $gitBashPath = $null
 $gitCommand = Get-Command "git.exe" -ErrorAction SilentlyContinue
+$programFiles = [Environment]::GetFolderPath("ProgramFiles")
+$programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
 
-if ($gitCommand -and $gitCommand.Source) {
-    $searchDirectory = Split-Path -Parent $gitCommand.Source
+$gitBashCandidates = @(
+    (Join-Path $programFiles "Git\bin\bash.exe"),
+    (Join-Path $programFiles "Git\usr\bin\bash.exe"),
+    (Join-Path $programFilesX86 "Git\bin\bash.exe"),
+    (Join-Path $programFilesX86 "Git\usr\bin\bash.exe"),
+    (Join-Path $env:LOCALAPPDATA "Programs\Git\bin\bash.exe"),
+    (Join-Path $env:LOCALAPPDATA "Programs\Git\usr\bin\bash.exe")
+)
 
-    for ($depth = 0; $depth -lt 8 -and -not [string]::IsNullOrWhiteSpace($searchDirectory); $depth++) {
-        foreach ($relativePath in @("bash.exe", "bin\bash.exe", "usr\bin\bash.exe")) {
-            $candidate = Join-Path $searchDirectory $relativePath
+foreach ($candidate in $gitBashCandidates) {
+    if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+        $gitBashPath = (Resolve-Path -LiteralPath $candidate).Path
+        break
+    }
+}
 
+if (-not $gitBashPath -and $gitCommand -and $gitCommand.Source) {
+    $gitPath = $gitCommand.Source
+    $gitDirectory = Split-Path -Parent $gitPath
+
+    if ((Split-Path -Leaf $gitDirectory) -ieq "cmd") {
+        $gitRoot = Split-Path -Parent $gitDirectory
+        foreach ($relativePath in @("bin\bash.exe", "usr\bin\bash.exe")) {
+            $candidate = Join-Path $gitRoot $relativePath
             if (Test-Path -LiteralPath $candidate -PathType Leaf) {
                 $gitBashPath = (Resolve-Path -LiteralPath $candidate).Path
                 break
             }
         }
+    }
 
-        if ($gitBashPath) {
-            break
-        }
+    if (-not $gitBashPath) {
+        $execPath = (& $gitPath --exec-path 2>$null | Select-Object -First 1)
+        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($execPath)) {
+            $gitRoot = $execPath.Trim()
+            for ($level = 0; $level -lt 3; $level++) {
+                $gitRoot = Split-Path -Parent $gitRoot
+            }
 
-        $parentDirectory = Split-Path -Parent $searchDirectory
-        if ([string]::IsNullOrWhiteSpace($parentDirectory) -or $parentDirectory -eq $searchDirectory) {
-            break
+            foreach ($relativePath in @("bin\bash.exe", "usr\bin\bash.exe")) {
+                $candidate = Join-Path $gitRoot $relativePath
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                    $gitBashPath = (Resolve-Path -LiteralPath $candidate).Path
+                    break
+                }
+            }
         }
-        $searchDirectory = $parentDirectory
     }
 }
 
 if (-not $gitBashPath) {
-    throw "Git Bash was not found. Install Git for Windows and ensure git.exe is available on PATH."
+    throw "Git Bash was not found. Run .\setup.ps1 again to install Git for Windows."
 }
 
 $terminalProfiles = $mergedSettings["terminal.integrated.profiles.windows"]
@@ -294,7 +399,7 @@ foreach ($fileName in @("settings.json", "keybindings.json")) {
 Set-Content -LiteralPath (Join-Path $userTarget "settings.json") -Value $settingsJson -Encoding UTF8
 Copy-Item -LiteralPath (Join-Path $userSource "keybindings.json") -Destination (Join-Path $userTarget "keybindings.json") -Force
 
-Write-Host "Applied shared VS Code user settings for profile: $Profile"
+Write-Host "Applied shared VS Code user settings."
 Write-Host "Backup created at: $backupRoot"
 
 if ($WorkspacePath) {
@@ -386,21 +491,24 @@ if ($InstallExtensions) {
     }
 
     $installedExtensionLines = @(& $codeCommandPath --list-extensions --show-versions 2>$null)
-    $installedExtensionIds = @(
-        $installedExtensionLines |
-            ForEach-Object { ($_ -split "@")[0].Trim().ToLowerInvariant() }
-    )
+    $installedExtensionVersions = @{}
+
+    foreach ($line in $installedExtensionLines) {
+        $parts = $line.Trim() -split "@", 2
+        if ($parts.Count -eq 2) {
+            $installedExtensionVersions[$parts[0].ToLowerInvariant()] = $parts[1]
+        }
+    }
 
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
 
     foreach ($extensionId in (Get-Content -LiteralPath $extensionsFile | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith("#") })) {
-        if ($installedExtensionIds -contains $extensionId.ToLowerInvariant()) {
-            Write-Host "Extension already installed: $extensionId"
-            continue
-        }
+        $extensionPublisher = $null
+        $extensionName = $null
+        $extensionVersion = $null
 
-        # Pin the two essential C++ extensions and install from a validated local VSIX.
+        # Pin the two essential C++ extensions; install them from a locally validated VSIX.
         if ($extensionId -eq "llvm-vs-code-extensions.vscode-clangd") {
             $extensionPublisher = "llvm-vs-code-extensions"
             $extensionName = "vscode-clangd"
@@ -412,14 +520,31 @@ if ($InstallExtensions) {
             $extensionName = "cpptools"
             $extensionVersion = "1.35.6"
         }
+
+        $extensionKey = $extensionId.ToLowerInvariant()
+        $currentExtensionVersion = $installedExtensionVersions[$extensionKey]
+
+        if ($extensionVersion) {
+            if ($currentExtensionVersion -eq $extensionVersion) {
+                Write-Host "Pinned extension already installed: $extensionId@$extensionVersion"
+                continue
+            }
+
+            Write-Host "Installing or correcting pinned extension: $extensionId@$extensionVersion"
+        }
         else {
+            if ($installedExtensionVersions.ContainsKey($extensionKey)) {
+                Write-Host "Extension already installed: $extensionId@$currentExtensionVersion"
+                continue
+            }
+
             Write-Host "Installing extension: $extensionId"
             & $codeCommandPath --install-extension $extensionId
             if ($LASTEXITCODE -eq 0) {
-                $installedExtensionIds += $extensionId.ToLowerInvariant()
+                $installedExtensionVersions[$extensionKey] = "installed"
             }
             else {
-                Write-Warning "Marketplace installation failed for $extensionId (exit code $LASTEXITCODE). Re-run setup when the connection is available."
+                Write-Warning "Marketplace installation failed for $extensionId (exit code $LASTEXITCODE). Re-run .\setup.ps1 when the connection is available."
             }
             continue
         }
@@ -511,7 +636,7 @@ if ($InstallExtensions) {
                 throw "VS Code failed to install $extensionId from the verified local VSIX (exit code $LASTEXITCODE)."
             }
 
-            $installedExtensionIds += $extensionId.ToLowerInvariant()
+            $installedExtensionVersions[$extensionKey] = $extensionVersion
             Write-Host "Installed $extensionId@$extensionVersion"
         }
         finally {
