@@ -146,7 +146,7 @@ function Get-CompleteBuildToolsPath {
         return $null
     }
 
-    $instances = @(& $vswhere -all -products Microsoft.VisualStudio.Product.BuildTools -property installationPath 2>$null)
+    $instances = @(& $vswhere -all -products '*' -property installationPath 2>$null)
     foreach ($instance in $instances) {
         if ([string]::IsNullOrWhiteSpace($instance)) { continue }
         $root = $instance.Trim()
@@ -269,46 +269,102 @@ function Install-VSCode {
     Write-Host "Visual Studio Code installed successfully." -ForegroundColor Green
 }
 
-function Install-VisualStudioBuildTools {
-    $completePath = Get-CompleteBuildToolsPath
-    if ($completePath) {
-        Write-Host "Complete Visual Studio Build Tools already installed: $completePath" -ForegroundColor Green
-        return $completePath
-    }
-
-    Write-Stage "Installing Visual Studio 2026 Build Tools, MSVC, Windows SDK, CMake and Ninja"
-
-    $bootstrapper = Join-Path $cacheRoot "vs_BuildTools.exe"
-    Get-VerifiedDownload -Uri "https://aka.ms/vs/stable/vs_buildtools.exe" -Destination $bootstrapper | Out-Null
-
+function Get-InstalledVisualStudioPath {
     $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
     if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
         $programFilesX86 = [Environment]::GetFolderPath("ProgramFiles")
     }
 
-    $installPath = Join-Path $programFilesX86 "Microsoft Visual Studio\18\BuildTools"
-    $argumentLine = '--installPath "{0}" --add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.VC.CMake.Project --add Microsoft.VisualStudio.Component.Windows11SDK.26100 --lang en-US --passive --norestart --wait' -f $installPath
+    $vswhereCandidates = @(
+        (Join-Path $programFilesX86 "Microsoft Visual Studio\Installer\vswhere.exe"),
+        (Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Microsoft Visual Studio\Installer\vswhere.exe")
+    ) | Select-Object -Unique
 
-    Write-Host "Visual Studio Setup will download and install the required components directly. Do not close its progress window." -ForegroundColor Yellow
-    $process = Start-Process -FilePath $bootstrapper -ArgumentList $argumentLine -Wait -PassThru
+    $vswhere = $vswhereCandidates |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+        Select-Object -First 1
+
+    if (-not $vswhere) {
+        return $null
+    }
+
+    $instances = @(& $vswhere -all -products '*' -property installationPath 2>$null)
+    foreach ($instance in $instances) {
+        if ([string]::IsNullOrWhiteSpace($instance)) { continue }
+        $root = $instance.Trim()
+        if (Test-Path -LiteralPath $root -PathType Container) {
+            return $root
+        }
+    }
+
+    return $null
+}
+
+function Install-VisualStudioBuildTools {
+    $completePath = Get-CompleteBuildToolsPath
+    if ($completePath) {
+        Write-Host "An existing Visual Studio installation already has the complete C++ toolchain: $completePath" -ForegroundColor Green
+        return $completePath
+    }
+
+    $existingVisualStudioPath = Get-InstalledVisualStudioPath
+    $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+    if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
+        $programFilesX86 = [Environment]::GetFolderPath("ProgramFiles")
+    }
+
+    $setupCandidates = @(
+        (Join-Path $programFilesX86 "Microsoft Visual Studio\Installer\setup.exe"),
+        (Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Microsoft Visual Studio\Installer\setup.exe")
+    ) | Select-Object -Unique
+
+    $visualStudioInstaller = $setupCandidates |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+        Select-Object -First 1
+
+    if ($existingVisualStudioPath) {
+        if (-not $visualStudioInstaller) {
+            throw "Visual Studio was detected at '$existingVisualStudioPath', but Visual Studio Installer setup.exe was not found. Open Visual Studio Installer once, then rerun install-all.ps1."
+        }
+
+        Write-Stage "Adding the required C++ components to the existing Visual Studio installation"
+        Write-Host "Existing Visual Studio will be modified in place; the IDE will not be removed or replaced." -ForegroundColor Yellow
+        Write-Host "Target instance: $existingVisualStudioPath"
+
+        $argumentLine = 'modify --installPath "{0}" --add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.VC.CMake.Project --add Microsoft.VisualStudio.Component.Windows11SDK.26100 --passive --norestart' -f $existingVisualStudioPath
+        $process = Start-Process -FilePath $visualStudioInstaller -ArgumentList $argumentLine -Wait -PassThru
+    }
+    else {
+        Write-Stage "Installing Visual Studio Build Tools with MSVC, Windows SDK, CMake and Ninja"
+
+        $bootstrapper = Join-Path $cacheRoot "vs_BuildTools.exe"
+        Get-VerifiedDownload -Uri "https://aka.ms/vs/stable/vs_buildtools.exe" -Destination $bootstrapper | Out-Null
+
+        $installPath = Join-Path $programFilesX86 "Microsoft Visual Studio\18\BuildTools"
+        $argumentLine = '--installPath "{0}" --add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.VC.CMake.Project --add Microsoft.VisualStudio.Component.Windows11SDK.26100 --lang en-US --passive --norestart --wait' -f $installPath
+
+        Write-Host "No existing Visual Studio instance was found. Installing standalone Build Tools." -ForegroundColor Yellow
+        Write-Host "Do not close the Visual Studio Setup progress window." -ForegroundColor Yellow
+        $process = Start-Process -FilePath $bootstrapper -ArgumentList $argumentLine -Wait -PassThru
+    }
 
     if ($process.ExitCode -in @(3010, 1641)) {
-        Write-Warning "Visual Studio Build Tools were installed or updated, but Windows requires a restart."
-        Write-Host "Restart Windows, then run this same script again:" -ForegroundColor Yellow
+        Write-Warning "Visual Studio components were installed or updated, but Windows requires a restart."
+        Write-Host "Restart Windows, then run this same script again from an elevated PowerShell window:" -ForegroundColor Yellow
         Write-Host (Join-Path $localRepository "install-all.ps1")
         return $null
     }
 
     if ($process.ExitCode -ne 0) {
-        throw "Visual Studio Build Tools installation failed with exit code $($process.ExitCode)."
+        throw "Visual Studio C++ component installation or modification failed with exit code $($process.ExitCode)."
     }
 
     $completePath = Get-CompleteBuildToolsPath
     if (-not $completePath) {
-        throw "Build Tools installation completed, but a complete MSVC, Windows SDK, CMake and Ninja toolchain was not detected. Check the Visual Studio Installer log."
+        throw "Visual Studio Setup completed, but a complete MSVC, Windows SDK, CMake and Ninja toolchain was not detected. Check the Visual Studio Installer log."
     }
 
-    Write-Host "Complete Build Tools installation verified: $completePath" -ForegroundColor Green
+    Write-Host "Complete Visual Studio C++ toolchain verified: $completePath" -ForegroundColor Green
     return $completePath
 }
 
@@ -325,40 +381,17 @@ function Get-LocalRepository {
         throw "The destination exists but is not a Git repository: $localRepository. Move it before continuing."
     }
 
-    $token = [Environment]::GetEnvironmentVariable("MOSPOLYTECH_GITHUB_TOKEN", "Process")
-    if ([string]::IsNullOrWhiteSpace($token)) {
-        throw "The private repository is not cloned and no temporary GitHub token is available. Use the one-command launcher in README.md or grant this GitHub account read access."
-    }
-
-    Write-Stage "Downloading the private configuration repository"
+    Write-Stage "Cloning the public configuration repository"
 
     $parent = Split-Path -Parent $localRepository
     New-Item -ItemType Directory -Path $parent -Force | Out-Null
 
-    $authBytes = [Text.Encoding]::ASCII.GetBytes("x-access-token:$token")
-    $authValue = [Convert]::ToBase64String($authBytes)
-
-    $oldCount = $env:GIT_CONFIG_COUNT
-    $oldKey0 = $env:GIT_CONFIG_KEY_0
-    $oldValue0 = $env:GIT_CONFIG_VALUE_0
-
-    try {
-        $env:GIT_CONFIG_COUNT = "1"
-        $env:GIT_CONFIG_KEY_0 = "http.extraheader"
-        $env:GIT_CONFIG_VALUE_0 = "AUTHORIZATION: basic $authValue"
-
-        & git.exe clone --depth 1 --branch $repositoryBranch --single-branch $repositoryUrl $localRepository
-        if ($LASTEXITCODE -ne 0) {
-            if (Test-Path -LiteralPath $localRepository) {
-                Remove-Item -LiteralPath $localRepository -Recurse -Force -ErrorAction SilentlyContinue
-            }
-            throw "Could not clone the private GitHub repository. Check repository access and the read-only token."
+    & git.exe clone --depth 1 --branch $repositoryBranch --single-branch $repositoryUrl $localRepository
+    if ($LASTEXITCODE -ne 0) {
+        if (Test-Path -LiteralPath $localRepository) {
+            Remove-Item -LiteralPath $localRepository -Recurse -Force -ErrorAction SilentlyContinue
         }
-    }
-    finally {
-        if ($null -eq $oldCount) { Remove-Item Env:GIT_CONFIG_COUNT -ErrorAction SilentlyContinue } else { $env:GIT_CONFIG_COUNT = $oldCount }
-        if ($null -eq $oldKey0) { Remove-Item Env:GIT_CONFIG_KEY_0 -ErrorAction SilentlyContinue } else { $env:GIT_CONFIG_KEY_0 = $oldKey0 }
-        if ($null -eq $oldValue0) { Remove-Item Env:GIT_CONFIG_VALUE_0 -ErrorAction SilentlyContinue } else { $env:GIT_CONFIG_VALUE_0 = $oldValue0 }
+        throw "Could not clone the public GitHub repository: $repositoryUrl"
     }
 
     if (-not (Test-Path -LiteralPath (Join-Path $localRepository ".git") -PathType Container)) {
