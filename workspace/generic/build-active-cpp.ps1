@@ -114,9 +114,25 @@ if (-not $selected) {
 }
 
 # Import the developer environment selected by Visual Studio Installer.
-$environmentCommand = 'call "' + $selected.VsDevCmd + '" -arch=amd64 -host_arch=amd64 -vcvars_ver=' + $selected.Toolset + ' >nul 2>nul && set'
-$environmentLines = & $env:ComSpec /d /c $environmentCommand
-$environmentExitCode = $LASTEXITCODE
+$tempEnvironmentScript = Join-Path $env:TEMP ("mospolytech-msvc-env-" + [guid]::NewGuid().ToString("N") + ".cmd")
+$environmentScript = @"
+@echo off
+call "$($selected.VsDevCmd)" -arch=amd64 -host_arch=amd64 -vcvars_ver=$($selected.Toolset) >nul 2>nul
+if errorlevel 1 exit /b 1
+set
+"@
+
+try {
+    Set-Content -LiteralPath $tempEnvironmentScript -Value $environmentScript -Encoding ASCII
+    $environmentCommand = '"' + $tempEnvironmentScript + '"'
+    $environmentLines = & $env:ComSpec /d /c $environmentCommand
+    $environmentExitCode = $LASTEXITCODE
+}
+finally {
+    if (Test-Path -LiteralPath $tempEnvironmentScript) {
+        Remove-Item -LiteralPath $tempEnvironmentScript -Force
+    }
+}
 
 if ($environmentExitCode -ne 0) {
     throw "VsDevCmd failed to initialize the MSVC environment."
