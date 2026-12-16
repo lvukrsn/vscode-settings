@@ -12,7 +12,7 @@ There are three installation paths:
 
 ## What the configuration does
 
-1. Detects MSVC in any Visual Studio edition (Community, Professional, Enterprise, or Build Tools) and selects a complete x64 toolset by validating its compiler, linker, runtime library, and headers.
+1. Detects MSVC in supported Visual Studio editions (Community, Professional, Enterprise, or Build Tools). On Windows 10 it selects a Visual Studio 2022 (17.x) instance; on Windows 11 it selects a compatible installed instance. It validates the compiler, linker, runtime library, and headers.
 2. Installs or uses the pinned official clangd 23.1.0 release and verifies its SHA-256 digest.
 3. Installs all extensions listed in `extensions.txt`. The required clangd extension 0.6.0 and Microsoft C/C++ 1.35.6 are verified before active settings change.
 4. Creates a `clangd-msvc.cmd` launcher beside clangd. It initializes the selected MSVC environment through `VsDevCmd.bat` so clangd can find MSVC standard library headers. After installation, clangd and its headers run locally without internet access.
