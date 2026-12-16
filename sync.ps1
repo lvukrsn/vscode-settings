@@ -12,6 +12,9 @@ $userSource = Join-Path $repoRoot "user"
 $workspaceSource = Join-Path $repoRoot "workspace"
 $buildScriptSource = Join-Path $workspaceSource "build-msvc.bat"
 $buildPowerShellSource = Join-Path $workspaceSource "build-msvc.ps1"
+$genericWorkspaceSource = Join-Path $workspaceSource "generic"
+$genericBuildSource = Join-Path $genericWorkspaceSource "build-active-cpp.ps1"
+$workspaceMode = "None"
 $extensionsFile = Join-Path $repoRoot "extensions.txt"
 $offlineManifestData = $null
 $offlineExtensionMap = @{}
@@ -198,17 +201,33 @@ if ($WorkspacePath) {
         throw "Workspace folder does not exist: $WorkspacePath"
     }
 
-    if (-not (Test-Path -LiteralPath (Join-Path $WorkspacePath "CMakeLists.txt") -PathType Leaf)) {
-        throw "WorkspacePath must point to a project root containing CMakeLists.txt: $WorkspacePath"
-    }
+    $WorkspacePath = (Resolve-Path -LiteralPath $WorkspacePath).Path
 
-    foreach ($requiredFile in @($buildScriptSource, $buildPowerShellSource)) {
-        if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
-            throw "Shared workspace build script was not found: $requiredFile"
+    if (Test-Path -LiteralPath (Join-Path $WorkspacePath "CMakeLists.txt") -PathType Leaf) {
+        $workspaceMode = "CMake"
+
+        foreach ($requiredFile in @($buildScriptSource, $buildPowerShellSource)) {
+            if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
+                throw "Shared CMake workspace build script was not found: $requiredFile"
+            }
         }
     }
+    else {
+        $workspaceMode = "Generic"
 
-    $WorkspacePath = (Resolve-Path -LiteralPath $WorkspacePath).Path
+        foreach ($requiredFile in @(
+            (Join-Path $genericWorkspaceSource "settings.json"),
+            (Join-Path $genericWorkspaceSource "tasks.json"),
+            (Join-Path $genericWorkspaceSource "launch.json"),
+            $genericBuildSource
+        )) {
+            if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
+                throw "Generic C++ workspace template was not found: $requiredFile"
+            }
+        }
+
+        Write-Host "Workspace mode: Generic MSVC active-file build (no root CMakeLists.txt found)."
+    }
 }
 
 # Detect the required Visual Studio Build Tools C++ toolchain.
@@ -1172,47 +1191,64 @@ try {
         $vscodeTarget = Join-Path $WorkspacePath ".vscode"
         New-Item -ItemType Directory -Path $vscodeTarget -Force | Out-Null
 
+        $workspaceTemplateRoot = if ($workspaceMode -eq "CMake") {
+            $workspaceSource
+        }
+        else {
+            $genericWorkspaceSource
+        }
+
         foreach ($fileName in @("settings.json", "tasks.json", "launch.json")) {
-            Copy-Item -LiteralPath (Join-Path $workspaceSource $fileName) -Destination (Join-Path $vscodeTarget $fileName) -Force
+            Copy-Item -LiteralPath (Join-Path $workspaceTemplateRoot $fileName) -Destination (Join-Path $vscodeTarget $fileName) -Force
         }
 
         Set-Content -LiteralPath (Join-Path $vscodeTarget "c_cpp_properties.json") -Value $cppPropertiesJson -Encoding UTF8
-        Copy-Item -LiteralPath $buildScriptSource -Destination (Join-Path $WorkspacePath "build-msvc.bat") -Force
 
-        $buildPowerShellTarget = Join-Path $vscodeTarget "build-msvc.ps1"
-        Copy-Item -LiteralPath $buildPowerShellSource -Destination $buildPowerShellTarget -Force
+        if ($workspaceMode -eq "CMake") {
+            Copy-Item -LiteralPath $buildScriptSource -Destination (Join-Path $WorkspacePath "build-msvc.bat") -Force
 
-        # Prepare the root C++20 and nested SeaBattle C++17 compilation databases.
-        # This configures CMake only; it does not compile or link programs.
-        $windowsPowerShell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
-        if (-not (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
-            $windowsPowerShellCommand = Get-Command "powershell.exe" -ErrorAction SilentlyContinue
-            if ($windowsPowerShellCommand) {
-                $windowsPowerShell = $windowsPowerShellCommand.Source
+            $buildPowerShellTarget = Join-Path $vscodeTarget "build-msvc.ps1"
+            Copy-Item -LiteralPath $buildPowerShellSource -Destination $buildPowerShellTarget -Force
+
+            # Prepare the root C++20 and nested SeaBattle C++17 compilation databases.
+            # This configures CMake only; it does not compile or link programs.
+            $windowsPowerShell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+            if (-not (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
+                $windowsPowerShellCommand = Get-Command "powershell.exe" -ErrorAction SilentlyContinue
+                if ($windowsPowerShellCommand) {
+                    $windowsPowerShell = $windowsPowerShellCommand.Source
+                }
             }
-        }
-        if (-not (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
-            throw "Windows PowerShell was not found; cannot prepare CMake compilation databases."
-        }
+            if (-not (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
+                throw "Windows PowerShell was not found; cannot prepare CMake compilation databases."
+            }
 
-        Write-Host "Preparing root CMake compilation database..."
-        & $windowsPowerShell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $buildPowerShellTarget -ConfigureOnly
-        if ($LASTEXITCODE -ne 0) {
-            throw "Root CMake configuration failed with exit code $LASTEXITCODE."
-        }
-
-        $seaBattleProject = Join-Path $WorkspacePath "lab10_sea_battle"
-        if (Test-Path -LiteralPath (Join-Path $seaBattleProject "CMakeLists.txt") -PathType Leaf) {
-            Write-Host "Preparing SeaBattle C++17 compilation database..."
-            & $windowsPowerShell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $buildPowerShellTarget -ConfigureOnly -SeaBattle
+            Write-Host "Preparing root CMake compilation database..."
+            & $windowsPowerShell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $buildPowerShellTarget -ConfigureOnly
             if ($LASTEXITCODE -ne 0) {
-                throw "SeaBattle CMake configuration failed with exit code $LASTEXITCODE."
+                throw "Root CMake configuration failed with exit code $LASTEXITCODE."
             }
-        }
 
-        Write-Host "Applied workspace configuration to: $vscodeTarget"
-        Write-Host "Applied universal Build Tools launcher to: $(Join-Path $WorkspacePath 'build-msvc.bat')"
-        Write-Host "Applied PowerShell build orchestrator to: $buildPowerShellTarget"
+            $seaBattleProject = Join-Path $WorkspacePath "lab10_sea_battle"
+            if (Test-Path -LiteralPath (Join-Path $seaBattleProject "CMakeLists.txt") -PathType Leaf) {
+                Write-Host "Preparing SeaBattle C++17 compilation database..."
+                & $windowsPowerShell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $buildPowerShellTarget -ConfigureOnly -SeaBattle
+                if ($LASTEXITCODE -ne 0) {
+                    throw "SeaBattle CMake configuration failed with exit code $LASTEXITCODE."
+                }
+            }
+
+            Write-Host "Applied CMake workspace configuration to: $vscodeTarget"
+            Write-Host "Applied universal Build Tools launcher to: $(Join-Path $WorkspacePath 'build-msvc.bat')"
+            Write-Host "Applied PowerShell build orchestrator to: $buildPowerShellTarget"
+        }
+        else {
+            $activeBuildTarget = Join-Path $vscodeTarget "build-active-cpp.ps1"
+            Copy-Item -LiteralPath $genericBuildSource -Destination $activeBuildTarget -Force
+            Write-Host "Applied generic MSVC active-file build configuration to: $vscodeTarget"
+            Write-Host "F5 builds the active C++ source file and launches it in an external console."
+            Write-Host "This generic mode compiles one active translation unit. Multi-file projects should use their own CMake/project build configuration."
+        }
     }
 
     Write-Host "VS Code configuration changes completed successfully."
