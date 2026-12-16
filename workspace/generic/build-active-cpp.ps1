@@ -162,18 +162,23 @@ $outputPdb = Join-Path $sourceDirectory ($baseName + ".pdb")
 $tempObjectDirectory = Join-Path $env:TEMP ("MosPolytech-ActiveCpp-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tempObjectDirectory -Force | Out-Null
 
-# Add a tiny startup translation unit that switches the external Windows console
-# to UTF-8 before main(). Source files are compiled as UTF-8 via /utf-8, so the
-# console must use the matching code page to display Russian text correctly.
+# Add a startup translation unit that configures both the Windows console
+# code pages and the UCRT multibyte locale before user code starts.
+# The "lib" initialization segment runs after CRT initialization but before
+# ordinary user global constructors (MSVC init_seg ordering).
 $consoleBootstrapPath = Join-Path $tempObjectDirectory "mospolytech_console_utf8.cpp"
 $consoleBootstrapSource = @'
 #include <Windows.h>
+#include <clocale>
+
+#pragma init_seg(lib)
 
 namespace {
 struct MosPolytechConsoleCodePageBootstrap {
     MosPolytechConsoleCodePageBootstrap() noexcept {
         ::SetConsoleCP(CP_UTF8);
         ::SetConsoleOutputCP(CP_UTF8);
+        (void)std::setlocale(LC_CTYPE, ".UTF8");
     }
 };
 
@@ -232,6 +237,46 @@ finally {
 
 if ($compileExitCode -ne 0) {
     throw "MSVC compilation failed with exit code $compileExitCode."
+}
+
+# Add a Windows Fusion manifest declaring UTF-8 as the process active code page.
+# This is supported by Windows 10 version 1903 and newer (the setup requires 1909+).
+# Keep the sidecar manifest even when mt.exe embeds it, so the encoding remains
+# explicit if the executable is copied without its embedded resource metadata.
+$runtimeManifestPath = "$outputExe.manifest"
+$runtimeManifest = @'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1"
+          xmlns:asmv3="urn:schemas-microsoft-com:asm.v3"
+          manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="MosPolytech.Lab" version="1.0.0.0"/>
+  <asmv3:trustInfo>
+    <asmv3:security>
+      <asmv3:requestedPrivileges>
+        <asmv3:requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </asmv3:requestedPrivileges>
+    </asmv3:security>
+  </asmv3:trustInfo>
+  <application>
+    <windowsSettings>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    </windowsSettings>
+  </application>
+</assembly>
+'@
+Set-Content -LiteralPath $runtimeManifestPath -Value $runtimeManifest -Encoding ASCII
+
+$manifestTool = Get-Command "mt.exe" -ErrorAction SilentlyContinue
+if ($manifestTool -and $manifestTool.Source) {
+    $manifestOutputResource = "-outputresource:$outputExe;#1"
+    & $manifestTool.Source -manifest $runtimeManifestPath $manifestOutputResource
+    if ($LASTEXITCODE -ne 0) {
+        throw "mt.exe failed to embed the UTF-8 application manifest (exit code $LASTEXITCODE). The external manifest is preserved at: $runtimeManifestPath"
+    }
+    Write-Host "Embedded UTF-8 activeCodePage manifest." -ForegroundColor Green
+}
+else {
+    Write-Warning "mt.exe was not found. The external UTF-8 manifest was created and will be used by Windows."
 }
 
 Write-Host "Build succeeded." -ForegroundColor Green
