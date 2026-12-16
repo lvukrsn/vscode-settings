@@ -690,10 +690,15 @@ if ($InstallExtensions) {
                     $expectedCppToolsDirectory = Join-Path $installedExtensionsRoot "ms-vscode.cpptools-$extensionVersion-$expectedTargetPlatform"
                     $expectedCppToolsPackage = Join-Path $expectedCppToolsDirectory "package.json"
                     $expectedCppToolsManifest = Join-Path $expectedCppToolsDirectory ".vsixmanifest"
+                    $expectedCppToolsMarker = Join-Path $expectedCppToolsDirectory ".mospolytech-win32-x64-verified"
 
+                    # Require the marker written only after this installer has deployed the
+                    # SHA-256-verified Windows x64 release asset. This triggers one repair
+                    # for machines that already have a same-version but mismatched package.
                     $extensionIsCurrent = (
                         (Test-Path -LiteralPath $expectedCppToolsPackage -PathType Leaf) -and
-                        (Test-Path -LiteralPath $expectedCppToolsManifest -PathType Leaf)
+                        (Test-Path -LiteralPath $expectedCppToolsManifest -PathType Leaf) -and
+                        (Test-Path -LiteralPath $expectedCppToolsMarker -PathType Leaf)
                     )
 
                     if ($extensionIsCurrent) {
@@ -858,6 +863,7 @@ if ($InstallExtensions) {
                     throw "VS Code did not install the expected $expectedTargetPlatform C/C++ extension package. Check for an alternate VS Code extensions directory."
                 }
                 Write-Host "Verified installed Microsoft C/C++ target platform: $expectedTargetPlatform"
+                Set-Content -LiteralPath (Join-Path $installedCppToolsTarget ".mospolytech-win32-x64-verified") -Value "ms-vscode.cpptools@$extensionVersion $expectedTargetPlatform" -Encoding ASCII
             }
         }
         finally {
