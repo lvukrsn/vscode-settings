@@ -18,7 +18,7 @@ There are three installation paths:
 4. Creates a `clangd-msvc.cmd` launcher beside clangd. It initializes the selected MSVC environment through `VsDevCmd.bat` so clangd can find MSVC standard library headers. After installation, clangd and its headers run locally without internet access.
 5. Applies shared user settings, keybindings, themes, and Git Bash as the default integrated terminal.
 6. Applies workspace files and prepares C++20 and SeaBattle C++17 compilation databases when a `polytech_lab` workspace is supplied. CMake configuration is performed; programs are not compiled.
-7. When a project workspace is supplied or auto-detected, opens that exact project root in a new VS Code window after setup and creates a desktop shortcut named **MosPolytech C++ Labs**. Use that window/shortcut for F5 so VS Code loads the project's `.vscode\\launch.json`; opening the parent `source\\repos` folder instead does not load the nested project's debugger configuration.
+7. When a project workspace is supplied or auto-detected, opens that exact project root in a new VS Code window after setup and creates a desktop shortcut named **MosPolytech C++ Labs**. Use that window/shortcut for F5 so VS Code loads the project's `.vscode/launch.json`; opening the parent `source/repos` folder instead does not load the nested project's debugger configuration.
 8. Backs up existing user and workspace configuration before replacement and restores it if configuration application fails.
 9. Does not copy or modify project source code. Sign in to GitHub and Copilot separately on each computer.
 
