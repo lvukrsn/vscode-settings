@@ -13,7 +13,7 @@
                 "name": "PATH",
                 "value": "${env:PATH};${workspaceFolder}/build/bin/${relativeFileDirname};${workspaceFolder}/build/lib"
             }],
-            "console": "externalTerminal",
+            "externalConsole": true,
             "preLaunchTask": "CMake: Build all"
         },
         {
@@ -28,7 +28,7 @@
                 "name": "PATH",
                 "value": "${env:PATH};${workspaceFolder}/lab10_sea_battle/build"
             }],
-            "console": "externalTerminal",
+            "externalConsole": true,
             "preLaunchTask": "SeaBattle: Build Server"
         }
     ]
