@@ -267,8 +267,8 @@ if ($syncParameters.ContainsKey("WorkspacePath")) {
         throw "Workspace setup completed, but the launch configuration is missing: $workspaceLaunchPath"
     }
 
-    # Create a per-user shortcut that always opens the actual project root,
-    # rather than its parent folder (for example, source\repos).
+    # Create a per-user shortcut that opens exactly the lab workspace folder
+    # explicitly selected by the user. It may contain many separate lab folders.
     try {
         $desktopPath = [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
         if ([string]::IsNullOrWhiteSpace($desktopPath)) {
@@ -307,9 +307,8 @@ if ($syncParameters.ContainsKey("WorkspacePath")) {
         Write-Warning "Could not create the desktop shortcut: $($_.Exception.Message)"
     }
 
-    # Open the configured project in its own VS Code window so F5 loads
-    # this project's .vscode\launch.json instead of asking for GDB/Windows
-    # from a parent workspace such as %USERPROFILE%\source\repos.
+    # Open the exact selected lab workspace in its own VS Code window so F5
+    # loads the corresponding .vscode\launch.json configuration.
     Write-Host ""
     Write-Host "Opening the configured project workspace in a new VS Code window..." -ForegroundColor Cyan
     & $codeCliPath --new-window $configuredWorkspacePath
