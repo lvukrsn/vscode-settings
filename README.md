@@ -7,12 +7,12 @@ This repository contains one shared Windows configuration for the MosPolytech C+
 1. Detects Visual Studio Code and Git Bash. If either is missing, it installs it through Windows Package Manager (`winget`):
    - `Microsoft.VisualStudioCode`
    - `Git.Git`
-2. Checks for the existing Visual Studio Build Tools C++ toolchain. It does **not** install or modify Build Tools, MSVC, Windows SDK, CMake, or Ninja.
+2. Detects Visual Studio Build Tools and selects the newest complete MSVC x64 toolset by validating its compiler, linker, runtime library, and headers. It does **not** install or modify Build Tools, MSVC, Windows SDK, CMake, or Ninja.
 3. Reports all missing C++ components together and stops before applying the VS Code configuration if the toolchain is incomplete.
 4. Downloads the official Windows x64 clangd 23.1.0 archive, verifies its SHA-256 digest, and installs it under `%LOCALAPPDATA%\Programs\clangd\23.1.0\`.
 5. Installs the extensions listed in `extensions.txt` **before changing active VS Code settings**. clangd extension 0.6.0 and Microsoft C/C++ 1.35.6 are pinned; both versions are verified after installation. If a required extension cannot be installed or verified, the current user and workspace settings are left unchanged.
-6. Backs up the current user and workspace configuration, then applies the shared user settings and keybindings. Git Bash is configured as the default integrated terminal; PowerShell and Command Prompt remain available.
-7. Applies the workspace files and prepares C++20 and SeaBattle C++17 compilation databases. It configures CMake but does not compile programs. If applying settings or preparing either compilation database fails, the previous user settings, keybindings, workspace `.vscode` folder, and root `build-msvc.bat` are restored from the backup.
+6. Creates a `clangd-msvc.cmd` launcher beside clangd. It initializes the selected MSVC environment through `VsDevCmd.bat` before starting clangd, allowing the language server to find MSVC standard library headers. The launcher and existing VS Code configuration are backed up before changes. Shared user settings and keybindings are applied, with Git Bash as the default integrated terminal; PowerShell and Command Prompt remain available.
+7. Applies the workspace files and prepares C++20 and SeaBattle C++17 compilation databases. It configures CMake but does not compile programs. If applying settings or preparing either compilation database fails, the previous user settings, keybindings, workspace `.vscode` folder, root `build-msvc.bat`, and clangd launcher are restored from the backup.
 8. If `polytech_lab` is not present, it skips only the workspace-specific steps. VS Code user settings and extensions can still be configured.
 
 Existing VS Code `settings.json`, `keybindings.json`, and workspace `.vscode` files are backed up under `%USERPROFILE%\VSCode-Settings-Backups\<timestamp>` before replacement. The shared user settings and keybindings are authoritative, so add personal preferences to this repository if they should be reproduced on every device.
@@ -43,7 +43,7 @@ If Git is already installed:
 ```powershell
 New-Item -ItemType Directory -Force "$HOME\source\repos" | Out-Null
 Set-Location "$HOME\source\repos"
-git clone https://github.com/lvukrsn/vscode-settings.git
+git clone --branch safety/two-phase-setup https://github.com/lvukrsn/vscode-settings.git
 ```
 
 If Git is not installed yet, open this repository in a browser while signed in to GitHub, choose **Code → Download ZIP**, extract the archive, and open PowerShell in the extracted `vscode-settings` folder. The setup script will install Git for Windows.
@@ -69,7 +69,7 @@ If setup reports missing components, open **Visual Studio Installer → Modify �
 
 ## C++ language tooling
 
-- **clangd 23.1.0** provides completion, signature help, navigation, live diagnostics, background indexing, and Quick Fix actions.
+- **clangd 23.1.0** provides completion, signature help, navigation, live diagnostics, background indexing, and Quick Fix actions. On Windows, it starts through the generated MSVC launcher, which initializes the selected Build Tools environment and makes MSVC standard library headers available.
 - The root CMake project uses C++20. The independent `lab10_sea_battle` project uses C++17. clangd uses the nearest `build/compile_commands.json`.
 - **Microsoft C/C++** remains installed for the native Windows debugger (`cppvsdbg`). Its IntelliSense engine and diagnostics are disabled in this workspace so clangd is the only C++ language server.
 - CMake automatic configure-on-open/edit is disabled. The shared build launcher owns configuration and preserves a build directory if its toolchain marker does not match.

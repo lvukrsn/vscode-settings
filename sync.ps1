@@ -64,7 +64,7 @@ if (-not $vswherePath) {
     $missingComponents.Add("Visual Studio Build Tools with the MSVC x64/x86 C++ build tools component.")
 }
 else {
-    $detectedPath = (& $vswherePath -latest -products Microsoft.VisualStudio.Product.BuildTools -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null | Select-Object -First 1)
+    $detectedPath = (& $vswherePath -latest -products Microsoft.VisualStudio.Product.BuildTools  -property installationPath 2>$null | Select-Object -First 1)
     if (-not [string]::IsNullOrWhiteSpace($detectedPath)) {
         $buildToolsPath = $detectedPath.Trim()
     }
@@ -101,6 +101,13 @@ if ($buildToolsPath) {
     }
     else {
         $toolsetDirectory = Get-ChildItem -LiteralPath $msvcRoot -Directory |
+            Where-Object {
+                $_.Name -match '^\d+(\.\d+)+$' -and
+                (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\cl.exe") -PathType Leaf) -and
+                (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\link.exe") -PathType Leaf) -and
+                (Test-Path -LiteralPath (Join-Path $_.FullName "lib\x64\msvcrtd.lib") -PathType Leaf) -and
+                (Test-Path -LiteralPath (Join-Path $_.FullName "include\vcruntime.h") -PathType Leaf)
+            } |
             Sort-Object { [version]$_.Name } -Descending |
             Select-Object -First 1
 
@@ -562,14 +569,27 @@ $mergedSettings["terminal.integrated.defaultProfile.windows"] = "Git Bash"
 
 Write-Host "Detected Git Bash: $gitBashPath"
 
+# Prepare a wrapper that starts clangd inside the selected MSVC environment.
+$vsDevCmdPath = Join-Path $buildToolsPath "Common7\Tools\VsDevCmd.bat"
+if (-not (Test-Path -LiteralPath $vsDevCmdPath -PathType Leaf)) {
+    throw "VsDevCmd.bat was not found in the detected Build Tools installation: $vsDevCmdPath"
+}
+$clangdWrapperPath = Join-Path (Split-Path -Parent $clangdExe) "clangd-msvc.cmd"
+$clangdWrapperContent = @"
+@echo off
+call "$vsDevCmdPath" -arch=amd64 -host_arch=amd64 -vcvars_ver=$($toolsetDirectory.Name) >NUL 2>NUL
+if errorlevel 1 exit /b 1
+"%~dp0clangd.exe" %*
+"@
+
 # Inject toolchain paths detected on this computer.
 $mergedSettings["cmake.cmakePath"] = $cmakePath
 $mergedSettings["cmake.ninjaPath"] = $ninjaPath
 $mergedSettings["C_Cpp.default.compilerPath"] = $compilerPath
-$mergedSettings["clangd.path"] = $clangdExe
+$mergedSettings["clangd.path"] = $clangdWrapperPath
+$mergedSettings["clangd.useScriptAsExecutable"] = $true
 $mergedSettings["clangd.arguments"] = @(
-    "--background-index",
-    "--query-driver=$compilerPath"
+    "--background-index"
 )
 
 # Validate generated settings before touching the current VS Code profile.
@@ -598,6 +618,17 @@ if ((Test-Path -LiteralPath $userTarget) -and -not $userTargetExisted) {
 
 # Create a complete snapshot before changing any active VS Code configuration.
 New-Item -ItemType Directory -Path $backupRoot -ErrorAction Stop | Out-Null
+$clangdWrapperBackup = Join-Path $backupRoot "clangd-msvc.cmd"
+if (Test-Path -LiteralPath $clangdWrapperPath) {
+    if (-not (Test-Path -LiteralPath $clangdWrapperPath -PathType Leaf)) {
+        throw "The clangd wrapper path exists but is not a file: $clangdWrapperPath"
+    }
+    Copy-Item -LiteralPath $clangdWrapperPath -Destination $clangdWrapperBackup -Force -ErrorAction Stop
+    if (-not (Test-Path -LiteralPath $clangdWrapperBackup -PathType Leaf)) {
+        throw "Failed to verify the clangd wrapper backup: $clangdWrapperBackup"
+    }
+}
+
 
 foreach ($fileName in @("settings.json", "keybindings.json")) {
     $currentFile = Join-Path $userTarget $fileName
@@ -654,6 +685,12 @@ if ($WorkspacePath) {
 Write-Host "Complete configuration backup created at: $backupRoot"
 
 try {
+    Set-Content -LiteralPath $clangdWrapperPath -Value $clangdWrapperContent -Encoding ASCII -ErrorAction Stop
+    if (-not (Test-Path -LiteralPath $clangdWrapperPath -PathType Leaf)) {
+        throw "Failed to create the clangd MSVC launcher: $clangdWrapperPath"
+    }
+    Write-Host "Applied clangd MSVC environment launcher: $clangdWrapperPath"
+
     New-Item -ItemType Directory -Path $userTarget -Force -ErrorAction Stop | Out-Null
 
     Set-Content -LiteralPath (Join-Path $userTarget "settings.json") -Value $settingsJson -Encoding UTF8
@@ -715,6 +752,19 @@ catch {
     $rollbackErrors = [System.Collections.Generic.List[string]]::new()
 
     Write-Warning "Configuration application failed. Restoring the previous VS Code settings and workspace files..."
+
+    $clangdWrapperBackup = Join-Path $backupRoot "clangd-msvc.cmd"
+    try {
+        if (Test-Path -LiteralPath $clangdWrapperBackup -PathType Leaf) {
+            Copy-Item -LiteralPath $clangdWrapperBackup -Destination $clangdWrapperPath -Force -ErrorAction Stop
+        }
+        elseif (Test-Path -LiteralPath $clangdWrapperPath -PathType Leaf) {
+            Remove-Item -LiteralPath $clangdWrapperPath -Force -ErrorAction Stop
+        }
+    }
+    catch {
+        $rollbackErrors.Add("Could not restore clangd MSVC launcher: $($_.Exception.Message)")
+    }
 
     foreach ($fileName in @("settings.json", "keybindings.json")) {
         $targetFile = Join-Path $userTarget $fileName

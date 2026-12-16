@@ -26,7 +26,7 @@ if (-not (Test-Path -LiteralPath $vswherePath -PathType Leaf)) {
     throw "vswhere.exe was not found. Install Visual Studio Build Tools with the C++ workload."
 }
 
-$buildToolsPath = (& $vswherePath -latest -products Microsoft.VisualStudio.Product.BuildTools -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+$buildToolsPath = (& $vswherePath -latest -products Microsoft.VisualStudio.Product.BuildTools  -property installationPath | Select-Object -First 1)
 if ([string]::IsNullOrWhiteSpace($buildToolsPath)) {
     throw "No Visual Studio Build Tools installation with the MSVC x64/x86 component was found."
 }
@@ -42,6 +42,29 @@ foreach ($path in @($vsDevCmdPath, $cmakePath, $ninjaPath)) {
     }
 }
 
+# Select a complete MSVC toolset BEFORE initializing the developer environment.
+$msvcRoot = Join-Path $buildToolsPath "VC\Tools\MSVC"
+
+if (-not (Test-Path -LiteralPath $msvcRoot -PathType Container)) {
+    throw "MSVC toolset directory was not found: $msvcRoot"
+}
+
+$toolsetDirectory = Get-ChildItem -LiteralPath $msvcRoot -Directory |
+    Where-Object {
+        $_.Name -match '^\d+(\.\d+)+$' -and
+        (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\cl.exe") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\link.exe") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $_.FullName "lib\x64\msvcrtd.lib") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $_.FullName "include\vcruntime.h") -PathType Leaf)
+    } |
+    Sort-Object { [version]$_.Name } -Descending |
+    Select-Object -First 1
+
+if (-not $toolsetDirectory) {
+    throw "No complete MSVC x64 toolset was found under: $msvcRoot"
+}
+
+$toolsetVersion = $toolsetDirectory.Name
 # Remove inherited developer variables from the PowerShell process as well.
 # Variables cleared by VsDevCmd do not appear in its "set" output, so they
 # must be removed before importing the fresh environment.
@@ -83,7 +106,7 @@ set "CL="
 set "_CL_="
 set "LINK="
 set "_LINK_="
-call "$vsDevCmdPath" -arch=amd64 -host_arch=amd64 >nul
+call "$vsDevCmdPath" -arch=amd64 -host_arch=amd64 -vcvars_ver=$toolsetVersion >nul
 if errorlevel 1 exit /b 1
 set
 "@
@@ -128,6 +151,13 @@ if (-not (Test-Path -LiteralPath $msvcRoot -PathType Container)) {
 }
 
 $toolsetDirectory = Get-ChildItem -LiteralPath $msvcRoot -Directory |
+    Where-Object {
+        $_.Name -match '^\d+(\.\d+)+$' -and
+        (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\cl.exe") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\link.exe") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $_.FullName "lib\x64\msvcrtd.lib") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $_.FullName "include\vcruntime.h") -PathType Leaf)
+    } |
     Sort-Object { [version]$_.Name } -Descending |
     Select-Object -First 1
 
