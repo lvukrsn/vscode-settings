@@ -695,10 +695,7 @@ if ($InstallExtensions) {
 
                     # A marker is written only after the official, SHA-256-verified
                     # Windows x64 VSIX has been installed and confirmed by VS Code's registry.
-                    if (
-                        (Test-Path -LiteralPath $installedExtensionsRegistry -PathType Leaf) -and
-                        (Test-Path -LiteralPath $platformMarkerPath -PathType Leaf)
-                    ) {
+                    if (Test-Path -LiteralPath $installedExtensionsRegistry -PathType Leaf) {
                         $registryEntries = @(Get-Content -LiteralPath $installedExtensionsRegistry -Raw | ConvertFrom-Json)
                         $registeredCppTools = $registryEntries |
                             Where-Object {
@@ -708,8 +705,16 @@ if ($InstallExtensions) {
                             Select-Object -First 1
 
                         if ($registeredCppTools) {
-                            $markerContent = (Get-Content -LiteralPath $platformMarkerPath -Raw).Trim()
-                            $extensionIsCurrent = ($markerContent -eq $expectedMarkerContent)
+                            # Gallery installs carry VS Code's native targetPlatform metadata.
+                            # A local, hash-verified VSIX install uses our external marker instead.
+                            $registeredTargetPlatform = [string]$registeredCppTools.metadata.targetPlatform
+                            if ($registeredTargetPlatform -eq $expectedTargetPlatform) {
+                                $extensionIsCurrent = $true
+                            }
+                            elseif (Test-Path -LiteralPath $platformMarkerPath -PathType Leaf) {
+                                $markerContent = (Get-Content -LiteralPath $platformMarkerPath -Raw).Trim()
+                                $extensionIsCurrent = ($markerContent -eq $expectedMarkerContent)
+                            }
                         }
                     }
 
