@@ -162,11 +162,11 @@ $outputPdb = Join-Path $sourceDirectory ($baseName + ".pdb")
 $tempObjectDirectory = Join-Path $env:TEMP ("MosPolytech-ActiveCpp-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tempObjectDirectory -Force | Out-Null
 
-# Add a startup translation unit that configures the Windows console
-# code pages and the UCRT multibyte locale before user code starts.
-# The "lib" initialization segment runs after CRT initialization but before
-# ordinary user global constructors (MSVC init_seg ordering).
-$consoleBootstrapPath = Join-Path $tempObjectDirectory "mospolytech_console_utf8.cpp"
+# The observed mojibake (UTF-8 bytes displayed as Cyrillic Windows-1251)
+# means this external console is currently decoding narrow output as CP1251.
+# Compile the source as UTF-8, encode ordinary narrow literals as CP1251, and
+# set both console directions plus the UCRT locale to the matching code page.
+$consoleBootstrapPath = Join-Path $tempObjectDirectory "mospolytech_console_cp1251.cpp"
 $consoleBootstrapSource = @'
 #include <Windows.h>
 #include <clocale>
@@ -178,23 +178,21 @@ struct MosPolytechConsoleCodePageBootstrap {
     MosPolytechConsoleCodePageBootstrap() noexcept {
         HANDLE output = ::GetStdHandle(STD_OUTPUT_HANDLE);
 
-        // A raster console font ignores SetConsoleOutputCP for extended
-        // characters. Force a Unicode TrueType font with Cyrillic glyphs.
         if (output != INVALID_HANDLE_VALUE && output != nullptr) {
             CONSOLE_FONT_INFOEX fontInfo{};
             fontInfo.cbSize = sizeof(fontInfo);
 
             if (::GetCurrentConsoleFontEx(output, FALSE, &fontInfo)) {
-                fontInfo.FontFamily = 0x04; // TMPF_TRUETYPE
+                fontInfo.FontFamily = 0x04; // TrueType, supports Cyrillic glyphs.
                 fontInfo.FontWeight = FW_NORMAL;
                 ::lstrcpynW(fontInfo.FaceName, L"Consolas", LF_FACESIZE);
                 (void)::SetCurrentConsoleFontEx(output, FALSE, &fontInfo);
             }
         }
 
-        (void)::SetConsoleCP(CP_UTF8);
-        (void)::SetConsoleOutputCP(CP_UTF8);
-        (void)std::setlocale(LC_CTYPE, ".UTF8");
+        (void)::SetConsoleCP(1251);
+        (void)::SetConsoleOutputCP(1251);
+        (void)std::setlocale(LC_CTYPE, ".1251");
     }
 };
 
@@ -211,7 +209,8 @@ $compilerArguments = @(
     "/EHsc",
     "/Zi",
     "/Od",
-    "/utf-8",
+    "/source-charset:utf-8",
+    "/execution-charset:.1251",
     "/std:c++20",
     ("/Fo" + $tempObjectDirectory + "\"),
     "/Fd$compilerPdb",
@@ -255,45 +254,5 @@ if ($compileExitCode -ne 0) {
     throw "MSVC compilation failed with exit code $compileExitCode."
 }
 
-# Add a Windows Fusion manifest declaring UTF-8 as the process active code page.
-# This is supported by Windows 10 version 1903 and newer (the setup requires 1909+).
-# Create a sidecar manifest. If mt.exe is available, embed it into the EXE
-# and remove the sidecar; otherwise Windows can load the external .manifest file.
-$runtimeManifestPath = "$outputExe.manifest"
-$runtimeManifest = @'
-<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<assembly xmlns="urn:schemas-microsoft-com:asm.v1"
-          xmlns:asmv3="urn:schemas-microsoft-com:asm.v3"
-          manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="MosPolytech.Lab" version="1.0.0.0"/>
-  <asmv3:trustInfo>
-    <asmv3:security>
-      <asmv3:requestedPrivileges>
-        <asmv3:requestedExecutionLevel level="asInvoker" uiAccess="false"/>
-      </asmv3:requestedPrivileges>
-    </asmv3:security>
-  </asmv3:trustInfo>
-  <application>
-    <windowsSettings>
-      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
-    </windowsSettings>
-  </application>
-</assembly>
-'@
-Set-Content -LiteralPath $runtimeManifestPath -Value $runtimeManifest -Encoding ASCII
+Write-Host "Build succeeded (source=UTF-8, execution/console=Windows-1251)." -ForegroundColor Green
 
-$manifestTool = Get-Command "mt.exe" -ErrorAction SilentlyContinue
-if ($manifestTool -and $manifestTool.Source) {
-    $manifestOutputResource = "-outputresource:$outputExe;#1"
-    & $manifestTool.Source -manifest $runtimeManifestPath $manifestOutputResource
-    if ($LASTEXITCODE -ne 0) {
-        throw "mt.exe failed to embed the UTF-8 application manifest (exit code $LASTEXITCODE). The external manifest is preserved at: $runtimeManifestPath"
-    }
-    Remove-Item -LiteralPath $runtimeManifestPath -Force
-    Write-Host "Embedded UTF-8 activeCodePage manifest." -ForegroundColor Green
-}
-else {
-    Write-Warning "mt.exe was not found. The external UTF-8 manifest was created and will be used by Windows."
-}
-
-Write-Host "Build succeeded." -ForegroundColor Green
