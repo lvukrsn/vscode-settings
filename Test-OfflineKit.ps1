@@ -130,8 +130,16 @@ try {
         if (-not $clangdExe) { throw 'clangd.exe is missing from the archive.' }
         $clangdRoot = Split-Path -Parent (Split-Path -Parent $clangdExe.FullName)
         if (-not (Test-Path (Join-Path $clangdRoot 'lib/clang/23/include') -PathType Container)) { throw 'clangd built-in headers are missing.' }
-        $version = (& $clangdExe.FullName --version 2>&1 | Select-Object -First 1)
-        if ($version -notmatch ('clangd version ' + [regex]::Escape([string]$manifest.clangd.version))) { throw ('Unexpected clangd version: ' + $version) }
+        # Capture the complete native output before selecting its first line.
+        # Early termination of a native pipeline can close the stdout pipe and
+        # cause an otherwise successful process to report exit code -1.
+        $versionOutputLines = @(& $clangdExe.FullName --version 2>&1)
+        $versionExitCode = $LASTEXITCODE
+        $version = ($versionOutputLines | Select-Object -First 1)
+        if ($versionExitCode -ne 0 -or
+            $version -notmatch ('clangd version ' + [regex]::Escape([string]$manifest.clangd.version))) {
+            throw ('Unexpected clangd version or process exit code (' + $versionExitCode + '): ' + $version)
+        }
         Pass ('clangd archive and headers: ' + $manifest.clangd.version)
         Add-Type -AssemblyName System.IO.Compression
         Add-Type -AssemblyName System.IO.Compression.FileSystem
