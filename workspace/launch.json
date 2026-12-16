@@ -13,7 +13,7 @@
                 "name": "PATH",
                 "value": "${env:PATH};${workspaceFolder}/build/bin/${relativeFileDirname};${workspaceFolder}/build/lib"
             }],
-            "console": "externalTerminal",
+            "console": "integratedTerminal",
             "preLaunchTask": "CMake: Build all"
         },
         {
