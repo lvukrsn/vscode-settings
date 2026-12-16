@@ -240,13 +240,16 @@ function Get-CompleteBuildToolsPath {
         return $null
     }
 
-    $vswhereOutput = @(& $vswhere -all -products '*' -format json 2>$null)
-    if ($LASTEXITCODE -ne 0 -or $vswhereOutput.Count -eq 0) {
+    $vswhereResult = Invoke-MosPolytechProcess -ExecutablePath $vswhere -Arguments @(
+        "-all", "-products", "*", "-format", "json"
+    )
+    if ($vswhereResult.ExitCode -ne 0 -or
+        [string]::IsNullOrWhiteSpace([string]$vswhereResult.StandardOutput)) {
         return $null
     }
 
     try {
-        $instances = @(($vswhereOutput -join [Environment]::NewLine) | ConvertFrom-Json)
+        $instances = @(([string]$vswhereResult.StandardOutput) | ConvertFrom-Json)
     }
     catch {
         return $null
@@ -411,13 +414,16 @@ function Get-InstalledVisualStudioPath {
         return $null
     }
 
-    $vswhereOutput = @(& $vswhere -all -products '*' -format json 2>$null)
-    if ($LASTEXITCODE -ne 0 -or $vswhereOutput.Count -eq 0) {
+    $vswhereResult = Invoke-MosPolytechProcess -ExecutablePath $vswhere -Arguments @(
+        "-all", "-products", "*", "-format", "json"
+    )
+    if ($vswhereResult.ExitCode -ne 0 -or
+        [string]::IsNullOrWhiteSpace([string]$vswhereResult.StandardOutput)) {
         return $null
     }
 
     try {
-        $instances = @(($vswhereOutput -join [Environment]::NewLine) | ConvertFrom-Json)
+        $instances = @(([string]$vswhereResult.StandardOutput) | ConvertFrom-Json)
     }
     catch {
         return $null
@@ -536,17 +542,21 @@ function Install-VisualStudioBuildTools {
     Write-Host "Complete Visual Studio C++ toolchain verified: $completePath" -ForegroundColor Green
     return $completePath
 }
-function Invoke-MosPolytechGit {
+function Invoke-MosPolytechProcess {
     param(
+        [Parameter(Mandatory = $true)]
+        [string]$ExecutablePath,
+
         [Parameter(Mandatory = $true)]
         [string[]]$Arguments
     )
 
-    $executablePath = [string]$script:gitExePath
-    if ([string]::IsNullOrWhiteSpace($executablePath) -or
-        -not (Test-Path -LiteralPath $executablePath -PathType Leaf)) {
-        throw "The resolved Git executable is missing: '$executablePath'."
+    if ([string]::IsNullOrWhiteSpace($ExecutablePath) -or
+        -not (Test-Path -LiteralPath $ExecutablePath -PathType Leaf)) {
+        throw "The native executable is missing: '$ExecutablePath'."
     }
+
+    $executablePath = $ExecutablePath
 
     $startInfo = New-Object System.Diagnostics.ProcessStartInfo
     $startInfo.FileName = $executablePath
@@ -588,7 +598,7 @@ function Get-LocalRepository {
     if (Test-Path -LiteralPath $repositoryGitDirectory -PathType Container) {
         # Use ProcessStartInfo for Git. Windows PowerShell 5.1 can report
         # misleading native exit codes when stderr is redirected in a pipeline.
-        $rootResult = Invoke-MosPolytechGit -Arguments @(
+        $rootResult = Invoke-MosPolytechProcess -ExecutablePath $script:gitExePath -Arguments @(
             "-C", $localRepository, "rev-parse", "--show-toplevel"
         )
         if ($rootResult.ExitCode -ne 0) {
@@ -607,7 +617,7 @@ function Get-LocalRepository {
             throw "Git resolved an unexpected working-tree root. Expected '$expectedRoot', received '$reportedRoot'."
         }
 
-        $remoteResult = Invoke-MosPolytechGit -Arguments @(
+        $remoteResult = Invoke-MosPolytechProcess -ExecutablePath $script:gitExePath -Arguments @(
             "-C", $localRepository, "remote", "get-url", "origin"
         )
         if ($remoteResult.ExitCode -ne 0) {
@@ -629,7 +639,7 @@ function Get-LocalRepository {
             throw "The repository at '$localRepository' has an unexpected origin URL: '$remoteUrl'. Expected the public lvukrsn/vscode-settings repository."
         }
 
-        $branchResult = Invoke-MosPolytechGit -Arguments @(
+        $branchResult = Invoke-MosPolytechProcess -ExecutablePath $script:gitExePath -Arguments @(
             "-C", $localRepository, "branch", "--show-current"
         )
         if ($branchResult.ExitCode -ne 0) {
@@ -645,7 +655,7 @@ function Get-LocalRepository {
             throw "A repository already exists at $localRepository on branch '$currentBranch'. Expected '$repositoryBranch'. Move it or choose another directory."
         }
 
-        $statusResult = Invoke-MosPolytechGit -Arguments @(
+        $statusResult = Invoke-MosPolytechProcess -ExecutablePath $script:gitExePath -Arguments @(
             "-C", $localRepository, "status", "--porcelain"
         )
         if ($statusResult.ExitCode -ne 0) {
@@ -660,7 +670,7 @@ function Get-LocalRepository {
 
         Write-Stage "Updating the existing public configuration repository"
 
-        $fetchResult = Invoke-MosPolytechGit -Arguments @(
+        $fetchResult = Invoke-MosPolytechProcess -ExecutablePath $script:gitExePath -Arguments @(
             "-C", $localRepository, "fetch", "--depth", "1", "origin", $repositoryBranch
         )
         if (-not [string]::IsNullOrWhiteSpace($fetchResult.StandardOutput)) {
@@ -673,7 +683,7 @@ function Get-LocalRepository {
             throw "Could not fetch the latest public configuration branch '$repositoryBranch' (git exit code $($fetchResult.ExitCode))."
         }
 
-        $resetResult = Invoke-MosPolytechGit -Arguments @(
+        $resetResult = Invoke-MosPolytechProcess -ExecutablePath $script:gitExePath -Arguments @(
             "-C", $localRepository, "reset", "--hard", ("origin/" + $repositoryBranch)
         )
         if (-not [string]::IsNullOrWhiteSpace($resetResult.StandardOutput)) {
@@ -698,7 +708,7 @@ function Get-LocalRepository {
     $parent = Split-Path -Parent $localRepository
     New-Item -ItemType Directory -Path $parent -Force | Out-Null
 
-    $cloneResult = Invoke-MosPolytechGit -Arguments @(
+    $cloneResult = Invoke-MosPolytechProcess -ExecutablePath $script:gitExePath -Arguments @(
         "clone", "--progress", "--depth", "1", "--branch", $repositoryBranch,
         "--single-branch", $repositoryUrl, $localRepository
     )
@@ -810,6 +820,19 @@ try {
     }
 
     $script:gitExePath = (Resolve-Path -LiteralPath $gitExePath).Path
+
+    $gitVersionResult = Invoke-MosPolytechProcess -ExecutablePath $script:gitExePath -Arguments @("--version")
+    if ($gitVersionResult.ExitCode -ne 0) {
+        $gitDiagnostic = ([string]$gitVersionResult.StandardError).Trim()
+        throw "Git could not be started successfully (exit code $($gitVersionResult.ExitCode)). $gitDiagnostic"
+    }
+    $gitVersionLine = ([string]$gitVersionResult.StandardOutput -split "\r?\n" |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+        Select-Object -First 1)
+    if ([string]::IsNullOrWhiteSpace($gitVersionLine)) {
+        throw "Git returned an empty version string: $script:gitExePath"
+    }
+    Write-Host ("Detected Git: {0}" -f $gitVersionLine) -ForegroundColor Green
 
     # Resolve curl.exe without adding Git's private runtime directories to PATH.
     # Git for Windows 2.56+ moved its MINGW64 runtime to UCRT64.
