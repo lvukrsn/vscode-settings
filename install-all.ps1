@@ -516,7 +516,7 @@ function Install-VisualStudioBuildTools {
         $bootstrapper = Join-Path $cacheRoot $bootstrapperName
         Get-VerifiedDownload -Uri $bootstrapperUri -Destination $bootstrapper | Out-Null
 
-        $argumentLine = '--installPath "{0}" --add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.VC.CMake.Project --add {1} --lang en-US --passive --norestart --wait' -f $installPath, $sdkComponent
+        $argumentLine = '--installPath "{0}" --add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.VC.CMake.Project --add {1} --addProductLang en-US --passive --norestart --wait' -f $installPath, $sdkComponent
 
         Write-Host "No compatible Visual Studio C++ instance was found. Installing standalone Build Tools." -ForegroundColor Yellow
         Write-Host "Do not close the Visual Studio Setup progress window." -ForegroundColor Yellow
