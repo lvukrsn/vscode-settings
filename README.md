@@ -6,13 +6,13 @@ This repository contains one shared Windows configuration for the MosPolytech C+
 
 There are three installation paths:
 
-- **One-command online install (recommended for a clean PC):** run the GitHub launcher below. It installs Git for Windows, VS Code, Visual Studio 2026 Build Tools, MSVC x64/x86, the Windows 11 SDK, CMake, Ninja, clangd, all repository extensions, and the shared settings. It downloads directly from the official providers; no prebuilt OfflineKit or USB drive is needed.
-- **Existing toolchain setup:** run `setup.ps1` on a computer that already has Git, VS Code, and a complete Visual Studio Build Tools C++ toolchain. This path does not install Build Tools.
-- **Offline setup:** prepare a complete OfflineKit once on an internet-connected Windows computer, copy it to an external drive, then run `install.bat` on a clean Windows x64 computer. The target computer installs from local files and does not need internet access.
+- **One-command online install (recommended):** run the public GitHub launcher below. It installs Git for Windows and VS Code, then detects and reuses an existing Visual Studio installation. If its C++ toolchain is incomplete, the installer adds MSVC x64/x86, the Windows 11 SDK, CMake, and Ninja to that same Visual Studio instance. If Visual Studio is absent, it installs standalone Visual Studio Build Tools. It then installs clangd, all repository extensions, and the shared settings.
+- **Existing toolchain setup:** run `setup.ps1) on a computer that already has Git, VS Code, and a complete Visual Studio C++ toolchain. This path configures VS Code but does not install or modify Visual Studio components.
+- **Offline setup:** prepare a complete OfflineKit once on an internet-connected Windows computer, copy it to an external drive, then run `install.bat` on a Windows 11 x64 computer. The target computer installs from local files and does not need internet access.
 
 ## What the configuration does
 
-1. Detects Visual Studio Build Tools and selects the newest complete MSVC x64 toolset by validating its compiler, linker, runtime library, and headers.
+1. Detects MSVC in any Visual Studio edition (Community, Professional, Enterprise, or Build Tools) and selects a complete x64 toolset by validating its compiler, linker, runtime library, and headers.
 2. Installs or uses the pinned official clangd 23.1.0 release and verifies its SHA-256 digest.
 3. Installs all extensions listed in `extensions.txt`. The required clangd extension 0.6.0 and Microsoft C/C++ 1.35.6 are verified before active settings change.
 4. Creates a `clangd-msvc.cmd` launcher beside clangd. It initializes the selected MSVC environment through `VsDevCmd.bat` so clangd can find MSVC standard library headers. After installation, clangd and its headers run locally without internet access.
@@ -28,68 +28,45 @@ The repository never stores project source code, build output, caches, downloade
 ## Requirements
 
 - Windows 11 x64 or newer and an internet connection for the online installer.
-- The one-command installer must be run from an elevated Windows PowerShell 5.1 window. It does not require Git, VS Code, `winget`, or Visual Studio to be preinstalled.
-- The repository is private. The person installing the environment must have read access to it and a fine-grained GitHub token scoped to this repository with **Contents: Read-only** permission. The token is entered securely and is not written to disk.
-- Visual Studio Build Tools downloads the selected MSVC x64/x86, Windows 11 SDK 10.0.26100, CMake, Ninja, and `VsDevCmd.bat` directly from Microsoft. The full Visual Studio IDE is not installed.
-- The online Build Tools installation downloads several gigabytes and needs sufficient free disk space. The offline mode instead requires preparing the full layout in advance.
+- Run the one-command online installer from **Windows PowerShell as Administrator**. It does not require Git, VS Code, winget, or Visual Studio to be preinstalled.
+- This repository is public; no GitHub account, personal access token, or repository invitation is needed to download the installer.
+- If Visual Studio is already installed, the installer reuses that instance and adds only the missing C++ components. It does not uninstall or replace the Visual Studio IDE.
+- If Visual Studio is not installed, the installer adds standalone Visual Studio Build Tools with MSVC x64/x86, Windows SDK 10.0.26100, CMake, Ninja, and `VsDevCmd.bat`. The full Visual Studio IDE is not installed in this case.
+- Visual Studio Setup downloads several gigabytes and needs sufficient free disk space. The offline mode instead requires preparing the full layout in advance.
 
-## One-command online installation on a clean Windows 11 PC
+## One-command online installation on a Windows 11 PC
 
-This is the recommended path when the target computer has internet access. It installs the entire development environment directly on the target computer; it does not create or copy an OfflineKit.
+This is the recommended path when the target computer has internet access. It does not create or copy an OfflineKit. It also works when Visual Studio is already installed.
 
-1. Add the friend’s GitHub account as a collaborator with **Read** access to this private repository.
-2. On that account, create a fine-grained personal access token restricted to this repository with **Contents: Read-only** permission. Do not use a token with write or administration permissions.
-3. On the clean computer, open **Windows PowerShell as Administrator**. Paste the following block. PowerShell asks for the token using a secure prompt; the token is used only in memory for the initial download and private Git clone.
+Open **Windows PowerShell as Administrator** and paste this block:
 
-```powershell
+\`\`\`powershell
 $ErrorActionPreference = "Stop"
-$repository = "lvukrsn/vscode-settings"
-$branch = "feature/one-click-offline-kit"
+$ProgressPreference = "SilentlyContinue"
 
-$secureToken = Read-Host "GitHub fine-grained token (Contents: Read-only)" -AsSecureString
-$tokenPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureToken)
+$branch = "feature/one-click-offline-kit"
+$uri = "https://raw.githubusercontent.com/lvukrsn/vscode-settings/$branch/install-all.ps1"
 $bootstrapPath = Join-Path $env:TEMP "MosPolytech-Install-All.ps1"
 
-try {
-    $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($tokenPointer)
-    $headers = @{
-        Authorization = "Bearer $token"
-        Accept = "application/vnd.github+json"
-        "X-GitHub-Api-Version" = "2022-11-28"
-    }
+Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $bootstrapPath
 
-    $uri = "https://api.github.com/repos/$repository/contents/install-all.ps1?ref=$branch"
-    $response = Invoke-RestMethod -Uri $uri -Headers $headers
-    $scriptBytes = [Convert]::FromBase64String(($response.content -replace "\s", ""))
-    [IO.File]::WriteAllBytes($bootstrapPath, $scriptBytes)
-
-    $env:MOSPOLYTECH_GITHUB_TOKEN = $token
-    & $bootstrapPath
-    if (-not $?) {
-        throw "The MosPolytech installer returned an error."
-    }
+& $bootstrapPath
+if (-not $?) {
+    throw "The MosPolytech installer returned an error."
 }
-finally {
-    Remove-Item Env:MOSPOLYTECH_GITHUB_TOKEN -ErrorAction SilentlyContinue
-    if ($tokenPointer -ne [IntPtr]::Zero) {
-        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($tokenPointer)
-    }
-    $token = $null
-}
-```
+\`\`\`
 
-The installer then:
+The public launcher requires no GitHub login, token, or preinstalled Git. It downloads the signed Git and VS Code installers, clones this public repository, and then:
 
-- downloads and verifies the official Git for Windows and VS Code installers;
-- clones this private repository into `%USERPROFILE%\source\repos\vscode-settings`;
-- downloads and installs Visual Studio 2026 Build Tools with MSVC, Windows SDK 10.0.26100, CMake, and Ninja directly from Microsoft;
-- runs `setup.ps1` to install the pinned clangd release, all extensions in `extensions.txt`, Git Bash as the VS Code terminal, and the shared user settings/keybindings.
+- **If Visual Studio is already installed:** checks the existing instance. If MSVC, the Windows SDK, CMake, or Ninja are missing, it modifies that same Visual Studio installation using the official Visual Studio Installer. It does not uninstall or replace the IDE.
+- **If Visual Studio is not installed:** installs standalone Visual Studio Build Tools with the required C++ components.
+- Installs the pinned clangd release and all extensions in \`extensions.txt\).
+- Applies the shared VS Code settings, keybindings, and Git Bash as the integrated terminal.
+- Detects a \`polytech_lab\` project in the standard locations and configures it when found. No project source code is downloaded or modified.
 
-No source project is copied. If the target computer already has a `polytech_lab` folder in one of the standard locations, setup detects it automatically. Otherwise, user-level settings and tools are installed, and a project can be configured later with `setup.ps1 -WorkspacePath "D:\Projects\polytech_lab"`.
+Visual Studio Setup may show its own progress window. Do not close it. If Setup requests a restart, restart Windows and run \`%USERPROFILE%\source\repos\vscode-settings\install-all.ps1\` again from an elevated PowerShell window. The installer detects already installed components and continues. Logs are saved under \`%LOCALAPPDATA%\MosPolytech\InstallLogs\`.
 
-If the Git installer requests a restart before the repository has been cloned, restart Windows and repeat the launcher block above. If Visual Studio Setup requests a restart, restart Windows and run `%USERPROFILE%\source\repos\vscode-settings\install-all.ps1` again from an elevated PowerShell window. The script detects already installed components and continues with the remaining configuration. The installation log is saved under `%LOCALAPPDATA%\MosPolytech\InstallLogs`.
-
-The one-command installer requires the friend to have access to the private repository. If you need a no-token public installer, the repository (or a separate public bootstrap repository) must be made public deliberately; do not embed a personal access token in a script.
+The one-command installer installs VS Code alongside Visual Studio; it does not remove Visual Studio. The IDE can remain installed, while VS Code becomes the configured editor for the shared C++ workflow.
 
 ## Offline one-click deployment
 
