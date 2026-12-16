@@ -241,8 +241,8 @@ if ($compileExitCode -ne 0) {
 
 # Add a Windows Fusion manifest declaring UTF-8 as the process active code page.
 # This is supported by Windows 10 version 1903 and newer (the setup requires 1909+).
-# Keep the sidecar manifest even when mt.exe embeds it, so the encoding remains
-# explicit if the executable is copied without its embedded resource metadata.
+# Create a sidecar manifest. If mt.exe is available, embed it into the EXE
+# and remove the sidecar; otherwise Windows can load the external .manifest file.
 $runtimeManifestPath = "$outputExe.manifest"
 $runtimeManifest = @'
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -273,6 +273,7 @@ if ($manifestTool -and $manifestTool.Source) {
     if ($LASTEXITCODE -ne 0) {
         throw "mt.exe failed to embed the UTF-8 application manifest (exit code $LASTEXITCODE). The external manifest is preserved at: $runtimeManifestPath"
     }
+    Remove-Item -LiteralPath $runtimeManifestPath -Force
     Write-Host "Embedded UTF-8 activeCodePage manifest." -ForegroundColor Green
 }
 else {
