@@ -19,8 +19,12 @@ if ($outputFull.StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)) 
     throw "OutputPath must be outside the Git repository so installers and layouts cannot be committed accidentally."
 }
 
-if ([Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT -or -not [Environment]::Is64BitOperatingSystem) {
-    throw "The offline kit builder requires 64-bit Windows."
+$detectedWindowsVersion = [Environment]::OSVersion.Version
+if ([Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT -or
+    -not [Environment]::Is64BitOperatingSystem -or
+    $detectedWindowsVersion.Major -lt 10 -or
+    ($detectedWindowsVersion.Major -eq 10 -and $detectedWindowsVersion.Build -lt 22000)) {
+    throw "The offline kit builder requires Windows 11 x64 or newer."
 }
 
 foreach ($required in @(
