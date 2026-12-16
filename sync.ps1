@@ -688,12 +688,17 @@ if ($InstallExtensions) {
                 if ($extensionId -eq "ms-vscode.cpptools") {
                     $installedExtensionsRoot = Join-Path $HOME ".vscode\extensions"
                     $installedExtensionsRegistry = Join-Path $installedExtensionsRoot "extensions.json"
+                    $platformMarkerRoot = Join-Path $env:LOCALAPPDATA "MosPolytech"
+                    $platformMarkerPath = Join-Path $platformMarkerRoot "cpptools-win32-x64-verified.txt"
+                    $expectedMarkerContent = "$extensionVersion|$expectedTargetPlatform|$extensionDownloadSha256"
                     $extensionIsCurrent = $false
 
-                    # A marker is written only after the SHA-256-verified Windows x64 VSIX
-                    # has been installed successfully. VS Code may not retain targetPlatform
-                    # metadata for an install performed directly from a local VSIX.
-                    if (Test-Path -LiteralPath $installedExtensionsRegistry -PathType Leaf) {
+                    # A marker is written only after the official, SHA-256-verified
+                    # Windows x64 VSIX has been installed and confirmed by VS Code's registry.
+                    if (
+                        (Test-Path -LiteralPath $installedExtensionsRegistry -PathType Leaf) -and
+                        (Test-Path -LiteralPath $platformMarkerPath -PathType Leaf)
+                    ) {
                         $registryEntries = @(Get-Content -LiteralPath $installedExtensionsRegistry -Raw | ConvertFrom-Json)
                         $registeredCppTools = $registryEntries |
                             Where-Object {
@@ -703,37 +708,12 @@ if ($InstallExtensions) {
                             Select-Object -First 1
 
                         if ($registeredCppTools) {
-                            $registeredRelativeLocation = [string]$registeredCppTools.relativeLocation
-                            if (-not [string]::IsNullOrWhiteSpace($registeredRelativeLocation)) {
-                                $registeredCppToolsDirectory = Join-Path $installedExtensionsRoot $registeredRelativeLocation
-                            }
-                            else {
-                                $registeredCppToolsDirectory = [string]$registeredCppTools.location.fsPath
-                            }
-
-                            if (-not [string]::IsNullOrWhiteSpace($registeredCppToolsDirectory)) {
-                                $registeredCppToolsPackagePath = Join-Path $registeredCppToolsDirectory "package.json"
-                                $registeredCppToolsMarker = Join-Path $registeredCppToolsDirectory ".mospolytech-cpptools-platform"
-
-                                if (
-                                    (Test-Path -LiteralPath $registeredCppToolsPackagePath -PathType Leaf) -and
-                                    (Test-Path -LiteralPath $registeredCppToolsMarker -PathType Leaf)
-                                ) {
-                                    $installedCppToolsPackage = Get-Content -LiteralPath $registeredCppToolsPackagePath -Raw | ConvertFrom-Json
-                                    $markerContent = (Get-Content -LiteralPath $registeredCppToolsMarker -Raw).Trim()
-                                    $expectedMarkerContent = "$extensionVersion|$expectedTargetPlatform|$extensionDownloadSha256"
-                                    $extensionIsCurrent = (
-                                        $installedCppToolsPackage.publisher -eq "ms-vscode" -and
-                                        $installedCppToolsPackage.name -eq "cpptools" -and
-                                        $installedCppToolsPackage.version -eq $extensionVersion -and
-                                        $markerContent -eq $expectedMarkerContent
-                                    )
-                                }
-                            }
+                            $markerContent = (Get-Content -LiteralPath $platformMarkerPath -Raw).Trim()
+                            $extensionIsCurrent = ($markerContent -eq $expectedMarkerContent)
                         }
                     }
 
-                    # A missing or mismatched marker means the package must be repaired.
+                    # A missing registry entry or marker means the package must be repaired.
                 }
 
                 if ($extensionIsCurrent) {
@@ -952,31 +932,13 @@ if ($InstallExtensions) {
                     throw "VS Code CLI reported C/C++ installed, but the extension is missing from its registry."
                 }
 
-                $registeredRelativeLocation = [string]$registeredCppTools.relativeLocation
-                if (-not [string]::IsNullOrWhiteSpace($registeredRelativeLocation)) {
-                    $installedCppToolsTarget = Join-Path $installedCppToolsRoot $registeredRelativeLocation
-                }
-                else {
-                    $installedCppToolsTarget = [string]$registeredCppTools.location.fsPath
-                }
-
-                $installedCppToolsPackagePath = Join-Path $installedCppToolsTarget "package.json"
-                if (-not (Test-Path -LiteralPath $installedCppToolsPackagePath -PathType Leaf)) {
-                    throw "The registered Microsoft C/C++ extension folder is missing package.json: $installedCppToolsTarget"
-                }
-
-                $installedCppToolsPackage = Get-Content -LiteralPath $installedCppToolsPackagePath -Raw | ConvertFrom-Json
-                if (
-                    $installedCppToolsPackage.publisher -ne "ms-vscode" -or
-                    $installedCppToolsPackage.name -ne "cpptools" -or
-                    $installedCppToolsPackage.version -ne $extensionVersion
-                ) {
-                    throw "The installed Microsoft C/C++ package identity/version is incorrect."
-                }
+                $platformMarkerRoot = Join-Path $env:LOCALAPPDATA "MosPolytech"
+                New-Item -ItemType Directory -Path $platformMarkerRoot -Force | Out-Null
+                $platformMarkerPath = Join-Path $platformMarkerRoot "cpptools-win32-x64-verified.txt"
+                $installedMarkerContent = "$extensionVersion|$expectedTargetPlatform|$extensionDownloadSha256"
+                Set-Content -LiteralPath $platformMarkerPath -Value $installedMarkerContent -Encoding ASCII
 
                 Write-Host "Verified official Microsoft C/C++ package: $extensionVersion, $expectedTargetPlatform"
-                $installedMarkerContent = "$extensionVersion|$expectedTargetPlatform|$extensionDownloadSha256"
-                Set-Content -LiteralPath (Join-Path $installedCppToolsTarget ".mospolytech-cpptools-platform") -Value $installedMarkerContent -Encoding ASCII
             }
         }
         finally {
