@@ -546,12 +546,14 @@ function Get-LocalRepository {
         }
 
         Write-Stage "Updating the existing public configuration repository"
-        & git.exe -C $localRepository fetch --depth 1 origin $repositoryBranch
+        # Keep native Git output out of this function's success pipeline.
+        # The caller assigns Get-LocalRepository to a single string variable.
+        & git.exe -C $localRepository fetch --depth 1 origin $repositoryBranch | Out-Host
         if ($LASTEXITCODE -ne 0) {
             throw "Could not fetch the latest public configuration branch: $repositoryBranch"
         }
 
-        & git.exe -C $localRepository reset --hard ("origin/" + $repositoryBranch)
+        & git.exe -C $localRepository reset --hard ("origin/" + $repositoryBranch) | Out-Host
         if ($LASTEXITCODE -ne 0) {
             throw "Could not update the existing configuration repository to origin/$repositoryBranch"
         }
@@ -568,7 +570,8 @@ function Get-LocalRepository {
     $parent = Split-Path -Parent $localRepository
     New-Item -ItemType Directory -Path $parent -Force | Out-Null
 
-    & git.exe clone --depth 1 --branch $repositoryBranch --single-branch $repositoryUrl $localRepository
+    # Clone progress is displayed on the host; it must not become a function return value.
+    & git.exe clone --depth 1 --branch $repositoryBranch --single-branch $repositoryUrl $localRepository | Out-Host
     if ($LASTEXITCODE -ne 0) {
         if (Test-Path -LiteralPath $localRepository) {
             Remove-Item -LiteralPath $localRepository -Recurse -Force -ErrorAction SilentlyContinue
@@ -700,7 +703,19 @@ try {
     }
     Write-Host "Detected download tool: $curlVersionOutput ($curlExePath)" -ForegroundColor Green
 
-    $resolvedRepository = Get-LocalRepository
+    $repositoryResult = @(Get-LocalRepository)
+    if ($repositoryResult.Count -ne 1 -or $repositoryResult[0] -isnot [string]) {
+        $resultTypes = @($repositoryResult | ForEach-Object {
+            if ($null -eq $_) { "<null>" } else { $_.GetType().FullName }
+        }) -join ", "
+        throw "Get-LocalRepository must return exactly one string path. Received $($repositoryResult.Count) pipeline item(s): $resultTypes. Native command output must be sent to the host, not returned from the function."
+    }
+
+    $resolvedRepository = $repositoryResult[0]
+    if ([string]::IsNullOrWhiteSpace($resolvedRepository) -or
+        -not (Test-Path -LiteralPath $resolvedRepository -PathType Container)) {
+        throw "Get-LocalRepository returned an invalid repository path: '$resolvedRepository'"
+    }
 
     Write-Stage "Validating the downloaded PowerShell setup scripts"
     Assert-RepositoryPowerShellSyntax -RepositoryRoot $resolvedRepository
