@@ -16,6 +16,22 @@ if ($sourceExtension -notin @(".cpp", ".cxx", ".cc", ".c++")) {
     throw "F5 supports C++ source files only. Active file: $sourcePath"
 }
 
+$sourceDirectory = Split-Path -Parent $sourcePath
+$baseName = [IO.Path]::GetFileNameWithoutExtension($sourcePath)
+
+# Build all translation units in the active file's folder. Keep each lab in its
+# own folder to avoid accidentally linking multiple independent main() functions.
+$sourceFiles = @(
+    Get-ChildItem -LiteralPath $sourceDirectory -File |
+        Where-Object { $_.Extension.ToLowerInvariant() -in @(".cpp", ".cxx", ".cc", ".c++") } |
+        Sort-Object Name |
+        ForEach-Object { $_.FullName }
+)
+
+if ($sourceFiles.Count -eq 0) {
+    throw "No C++ source files were found beside the active file: $sourcePath"
+}
+
 $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
 if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
     $programFilesX86 = [Environment]::GetFolderPath("ProgramFiles")
@@ -98,25 +114,9 @@ if (-not $selected) {
 }
 
 # Import the developer environment selected by Visual Studio Installer.
-$tempEnvironmentScript = Join-Path $env:TEMP ("mospolytech-msvc-env-" + [guid]::NewGuid().ToString("N") + ".cmd")
-$environmentScript = @"
-@echo off
-call "$($selected.VsDevCmd)" -arch=amd64 -host_arch=amd64 -vcvars_ver=$($selected.Toolset) >nul 2>nul
-if errorlevel 1 exit /b 1
-set
-"@
-
-try {
-    Set-Content -LiteralPath $tempEnvironmentScript -Value $environmentScript -Encoding ASCII
-    $environmentCommand = '"' + $tempEnvironmentScript + '"'
-    $environmentLines = & $env:ComSpec /d /c $environmentCommand
-    $environmentExitCode = $LASTEXITCODE
-}
-finally {
-    if (Test-Path -LiteralPath $tempEnvironmentScript) {
-        Remove-Item -LiteralPath $tempEnvironmentScript -Force
-    }
-}
+$environmentCommand = 'call "' + $selected.VsDevCmd + '" -arch=amd64 -host_arch=amd64 -vcvars_ver=' + $selected.Toolset + ' >nul 2>nul && set'
+$environmentLines = & $env:ComSpec /d /c $environmentCommand
+$environmentExitCode = $LASTEXITCODE
 
 if ($environmentExitCode -ne 0) {
     throw "VsDevCmd failed to initialize the MSVC environment."
@@ -141,12 +141,9 @@ if (-not $compilerCommand -or -not $compilerCommand.Source) {
     throw "cl.exe was not available after initializing the MSVC environment."
 }
 
-$sourceDirectory = Split-Path -Parent $sourcePath
-$baseName = [IO.Path]::GetFileNameWithoutExtension($sourcePath)
 $outputExe = Join-Path $sourceDirectory ($baseName + ".exe")
 $tempObjectDirectory = Join-Path $env:TEMP ("MosPolytech-ActiveCpp-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tempObjectDirectory -Force | Out-Null
-$outputObject = Join-Path $tempObjectDirectory ($baseName + ".obj")
 $outputPdb = Join-Path $tempObjectDirectory ($baseName + ".pdb")
 
 $compilerArguments = @(
@@ -155,23 +152,34 @@ $compilerArguments = @(
     "/Zi",
     "/Od",
     "/std:c++20",
-    "/Fo$outputObject",
+    ("/Fo" + $tempObjectDirectory + "\"),
     "/Fd$outputPdb",
-    "/Fe$outputExe",
-    $sourcePath
+    "/Fe$outputExe"
 )
+$compilerArguments += $sourceFiles
+
+# Link local import/static libraries and use the active lab folder as the DLL search path.
+$localLibraries = @(
+    Get-ChildItem -LiteralPath $sourceDirectory -Filter "*.lib" -File |
+        ForEach-Object { $_.FullName }
+)
+$compilerArguments += $localLibraries
 
 Push-Location -LiteralPath $sourceDirectory
 try {
     Write-Host "Compiler: $($compilerCommand.Source)"
-    Write-Host "Source:   $sourcePath"
-    Write-Host "Output:   $outputExe"
+    Write-Host "Sources:"
+    $sourceFiles | ForEach-Object { Write-Host "  $_" }
+    Write-Host "Output: $outputExe"
 
     & $compilerCommand.Source @compilerArguments
     $compileExitCode = $LASTEXITCODE
 }
 finally {
     Pop-Location
+    if (Test-Path -LiteralPath $tempObjectDirectory) {
+        Remove-Item -LiteralPath $tempObjectDirectory -Recurse -Force
+    }
 }
 
 if ($compileExitCode -ne 0) {
