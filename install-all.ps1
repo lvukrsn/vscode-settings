@@ -1,0 +1,453 @@
+#requires -Version 5.1
+#requires -RunAsAdministrator
+
+[CmdletBinding()]
+param(
+    [string]$WorkspacePath
+)
+
+$ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$repositoryFullName = "lvukrsn/vscode-settings"
+$repositoryBranch = "feature/one-click-offline-kit"
+$repositoryUrl = "https://github.com/$repositoryFullName.git"
+$localRepository = Join-Path $HOME "source\repos\vscode-settings"
+$cacheRoot = Join-Path $env:LOCALAPPDATA "MosPolytech\InstallCache"
+$logRoot = Join-Path $env:LOCALAPPDATA "MosPolytech\InstallLogs"
+$transcriptStarted = $false
+
+New-Item -ItemType Directory -Path $cacheRoot, $logRoot -Force | Out-Null
+$logPath = Join-Path $logRoot ("install-all-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".log")
+
+try {
+    Start-Transcript -Path $logPath -Force | Out-Null
+    $transcriptStarted = $true
+}
+catch {
+    Write-Warning "Could not start installation transcript: $($_.Exception.Message)"
+}
+
+function Write-Stage {
+    param([string]$Message)
+    Write-Host ""
+    Write-Host ("=== {0} ===" -f $Message) -ForegroundColor Cyan
+}
+
+function Assert-Windows11X64 {
+    $version = [Environment]::OSVersion.Version
+    $architecture = $env:PROCESSOR_ARCHITEW6432
+    if ([string]::IsNullOrWhiteSpace($architecture)) {
+        $architecture = $env:PROCESSOR_ARCHITECTURE
+    }
+
+    if ([Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT -or
+        -not [Environment]::Is64BitOperatingSystem -or
+        $architecture -ne "AMD64" -or
+        $version.Major -lt 10 -or
+        ($version.Major -eq 10 -and $version.Build -lt 22000)) {
+        throw "This installer requires Windows 11 x64 or newer. Detected build: $($version.Build), architecture: $architecture."
+    }
+}
+
+function Assert-AuthenticodeSignature {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
+        throw "Authenticode signature validation failed: $Path ($($signature.Status))."
+    }
+
+    Write-Host ("Verified digital signature: {0}" -f (Split-Path -Leaf $Path)) -ForegroundColor Green
+}
+
+function Get-VerifiedDownload {
+    param(
+        [Parameter(Mandatory = $true)][string]$Uri,
+        [Parameter(Mandatory = $true)][string]$Destination
+    )
+
+    if (Test-Path -LiteralPath $Destination -PathType Leaf) {
+        try {
+            Assert-AuthenticodeSignature -Path $Destination
+            Write-Host ("Reusing verified installer: {0}" -f (Split-Path -Leaf $Destination))
+            return $Destination
+        }
+        catch {
+            Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Write-Host ("Downloading {0}" -f $Uri) -ForegroundColor Cyan
+    Invoke-WebRequest -Uri $Uri -OutFile $Destination -UseBasicParsing
+    if (-not (Test-Path -LiteralPath $Destination -PathType Leaf) -or
+        (Get-Item -LiteralPath $Destination).Length -le 0) {
+        throw "Download produced no file: $Destination"
+    }
+
+    Assert-AuthenticodeSignature -Path $Destination
+    return $Destination
+}
+
+function Get-GitBashPath {
+    $programFiles = [Environment]::GetFolderPath("ProgramFiles")
+    $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+    $candidates = @(
+        (Join-Path $programFiles "Git\bin\bash.exe"),
+        (Join-Path $programFiles "Git\usr\bin\bash.exe"),
+        (Join-Path $programFilesX86 "Git\bin\bash.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Git\bin\bash.exe")
+    )
+
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+        }
+    }
+
+    return $null
+}
+
+function Get-VSCodeCliPath {
+    $programFiles = [Environment]::GetFolderPath("ProgramFiles")
+    $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+    $candidates = @(
+        (Join-Path $env:LOCALAPPDATA "Programs\Microsoft VS Code\bin\code.cmd"),
+        (Join-Path $programFiles "Microsoft VS Code\bin\code.cmd"),
+        (Join-Path $programFilesX86 "Microsoft VS Code\bin\code.cmd")
+    )
+
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+        }
+    }
+
+    return $null
+}
+
+function Get-CompleteBuildToolsPath {
+    $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+    if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
+        $programFilesX86 = [Environment]::GetFolderPath("ProgramFiles")
+    }
+
+    $vswhereCandidates = @(
+        (Join-Path $programFilesX86 "Microsoft Visual Studio\Installer\vswhere.exe"),
+        (Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Microsoft Visual Studio\Installer\vswhere.exe")
+    ) | Select-Object -Unique
+
+    $vswhere = $vswhereCandidates |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+        Select-Object -First 1
+
+    if (-not $vswhere) {
+        return $null
+    }
+
+    $instances = @(& $vswhere -all -products Microsoft.VisualStudio.Product.BuildTools -property installationPath 2>$null)
+    foreach ($instance in $instances) {
+        if ([string]::IsNullOrWhiteSpace($instance)) { continue }
+        $root = $instance.Trim()
+
+        $vsDevCmd = Join-Path $root "Common7\Tools\VsDevCmd.bat"
+        $cmake = Join-Path $root "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+        $ninja = Join-Path $root "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
+        $msvcRoot = Join-Path $root "VC\Tools\MSVC"
+
+        if (-not (Test-Path -LiteralPath $vsDevCmd -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $cmake -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $ninja -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $msvcRoot -PathType Container)) {
+            continue
+        }
+
+        $toolset = Get-ChildItem -LiteralPath $msvcRoot -Directory |
+            Where-Object {
+                $_.Name -match '^\d+(\.\d+)+$' -and
+                (Test-Path (Join-Path $_.FullName "bin\Hostx64\x64\cl.exe") -PathType Leaf) -and
+                (Test-Path (Join-Path $_.FullName "bin\Hostx64\x64\link.exe") -PathType Leaf) -and
+                (Test-Path (Join-Path $_.FullName "lib\x64\msvcrtd.lib") -PathType Leaf) -and
+                (Test-Path (Join-Path $_.FullName "include\vcruntime.h") -PathType Leaf)
+            } |
+            Sort-Object { [version]$_.Name } -Descending |
+            Select-Object -First 1
+
+        if (-not $toolset) { continue }
+
+        $sdkRoot = Join-Path $programFilesX86 "Windows Kits\10"
+        $sdkIncludeRoot = Join-Path $sdkRoot "Include"
+        $sdk = Get-ChildItem -LiteralPath $sdkIncludeRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object {
+                $_.Name -match '^10\.0\.\d+\.\d+$' -and
+                (Test-Path (Join-Path $_.FullName "ucrt") -PathType Container) -and
+                (Test-Path (Join-Path $_.FullName "shared") -PathType Container) -and
+                (Test-Path (Join-Path $_.FullName "um") -PathType Container)
+            } |
+            Sort-Object { [version]$_.Name } -Descending |
+            Select-Object -First 1
+
+        if (-not $sdk) { continue }
+
+        $sdkLib = Join-Path $sdkRoot "Lib\$($sdk.Name)"
+        if (-not (Test-Path (Join-Path $sdkLib "ucrt\x64") -PathType Container) -or
+            -not (Test-Path (Join-Path $sdkLib "um\x64") -PathType Container)) {
+            continue
+        }
+
+        return $root
+    }
+
+    return $null
+}
+
+function Install-GitForWindows {
+    if (Get-GitBashPath) {
+        Write-Host "Git for Windows is already installed." -ForegroundColor Green
+        return $true
+    }
+
+    Write-Stage "Installing Git for Windows"
+
+    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/git-for-windows/git/releases/latest" -Headers @{
+        "User-Agent" = "MosPolytech-OneClick-Installer"
+        "Accept" = "application/vnd.github+json"
+    }
+
+    $asset = $release.assets |
+        Where-Object { $_.name -match '^Git-.*-64-bit\.exe$' } |
+        Select-Object -First 1
+
+    if (-not $asset) {
+        throw "Could not find the Git for Windows x64 installer in the latest release."
+    }
+
+    $gitInstaller = Join-Path $cacheRoot $asset.name
+    Get-VerifiedDownload -Uri $asset.browser_download_url -Destination $gitInstaller | Out-Null
+
+    $process = Start-Process -FilePath $gitInstaller -ArgumentList "/VERYSILENT /NORESTART /NOCANCEL /SP-" -Wait -PassThru
+
+    if ($process.ExitCode -in @(3010, 1641)) {
+        Write-Warning "Git installation requires a restart. Restart Windows and run install-all.ps1 again."
+        return $false
+    }
+    if ($process.ExitCode -ne 0) {
+        throw "Git for Windows installation failed with exit code $($process.ExitCode)."
+    }
+
+    if (-not (Get-GitBashPath)) {
+        throw "Git installer finished, but Git Bash was not found."
+    }
+
+    Write-Host "Git for Windows installed successfully." -ForegroundColor Green
+    return $true
+}
+
+function Install-VSCode {
+    if (Get-VSCodeCliPath) {
+        Write-Host "Visual Studio Code is already installed." -ForegroundColor Green
+        return
+    }
+
+    Write-Stage "Installing Visual Studio Code"
+
+    $installer = Join-Path $cacheRoot "VSCodeUserSetup-x64.exe"
+    Get-VerifiedDownload -Uri "https://update.code.visualstudio.com/latest/win32-x64-user/stable" -Destination $installer | Out-Null
+
+    $process = Start-Process -FilePath $installer -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /MERGETASKS=!runcode" -Wait -PassThru
+
+    if ($process.ExitCode -ne 0) {
+        throw "Visual Studio Code installation failed with exit code $($process.ExitCode)."
+    }
+
+    if (-not (Get-VSCodeCliPath)) {
+        throw "VS Code installer finished, but code.cmd was not found."
+    }
+
+    Write-Host "Visual Studio Code installed successfully." -ForegroundColor Green
+}
+
+function Install-VisualStudioBuildTools {
+    $completePath = Get-CompleteBuildToolsPath
+    if ($completePath) {
+        Write-Host "Complete Visual Studio Build Tools already installed: $completePath" -ForegroundColor Green
+        return $completePath
+    }
+
+    Write-Stage "Installing Visual Studio 2026 Build Tools, MSVC, Windows SDK, CMake and Ninja"
+
+    $bootstrapper = Join-Path $cacheRoot "vs_BuildTools.exe"
+    Get-VerifiedDownload -Uri "https://aka.ms/vs/stable/vs_buildtools.exe" -Destination $bootstrapper | Out-Null
+
+    $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+    if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
+        $programFilesX86 = [Environment]::GetFolderPath("ProgramFiles")
+    }
+
+    $installPath = Join-Path $programFilesX86 "Microsoft Visual Studio\18\BuildTools"
+    $argumentLine = '--installPath "{0}" --add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.VC.CMake.Project --add Microsoft.VisualStudio.Component.Windows11SDK.26100 --lang en-US --passive --norestart --wait' -f $installPath
+
+    Write-Host "Visual Studio Setup will download and install the required components directly. Do not close its progress window." -ForegroundColor Yellow
+    $process = Start-Process -FilePath $bootstrapper -ArgumentList $argumentLine -Wait -PassThru
+
+    if ($process.ExitCode -in @(3010, 1641)) {
+        Write-Warning "Visual Studio Build Tools were installed or updated, but Windows requires a restart."
+        Write-Host "Restart Windows, then run this same script again:" -ForegroundColor Yellow
+        Write-Host (Join-Path $localRepository "install-all.ps1")
+        return $null
+    }
+
+    if ($process.ExitCode -ne 0) {
+        throw "Visual Studio Build Tools installation failed with exit code $($process.ExitCode)."
+    }
+
+    $completePath = Get-CompleteBuildToolsPath
+    if (-not $completePath) {
+        throw "Build Tools installation completed, but a complete MSVC, Windows SDK, CMake and Ninja toolchain was not detected. Check the Visual Studio Installer log."
+    }
+
+    Write-Host "Complete Build Tools installation verified: $completePath" -ForegroundColor Green
+    return $completePath
+}
+
+function Get-LocalRepository {
+    if (Test-Path -LiteralPath (Join-Path $localRepository ".git") -PathType Container) {
+        $currentBranch = (& git.exe -C $localRepository branch --show-current 2>$null | Select-Object -First 1)
+        if ($currentBranch.Trim() -ne $repositoryBranch) {
+            throw "A repository already exists at $localRepository on branch '$currentBranch'. Expected '$repositoryBranch'. Move it or choose another directory."
+        }
+        return $localRepository
+    }
+
+    if (Test-Path -LiteralPath $localRepository) {
+        throw "The destination exists but is not a Git repository: $localRepository. Move it before continuing."
+    }
+
+    $token = [Environment]::GetEnvironmentVariable("MOSPOLYTECH_GITHUB_TOKEN", "Process")
+    if ([string]::IsNullOrWhiteSpace($token)) {
+        throw "The private repository is not cloned and no temporary GitHub token is available. Use the one-command launcher in README.md or grant this GitHub account read access."
+    }
+
+    Write-Stage "Downloading the private configuration repository"
+
+    $parent = Split-Path -Parent $localRepository
+    New-Item -ItemType Directory -Path $parent -Force | Out-Null
+
+    $authBytes = [Text.Encoding]::ASCII.GetBytes("x-access-token:$token")
+    $authValue = [Convert]::ToBase64String($authBytes)
+
+    $oldCount = $env:GIT_CONFIG_COUNT
+    $oldKey0 = $env:GIT_CONFIG_KEY_0
+    $oldValue0 = $env:GIT_CONFIG_VALUE_0
+
+    try {
+        $env:GIT_CONFIG_COUNT = "1"
+        $env:GIT_CONFIG_KEY_0 = "http.extraheader"
+        $env:GIT_CONFIG_VALUE_0 = "AUTHORIZATION: basic $authValue"
+
+        & git.exe clone --depth 1 --branch $repositoryBranch --single-branch $repositoryUrl $localRepository
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not clone the private GitHub repository. Check repository access and the read-only token."
+        }
+    }
+    finally {
+        if ($null -eq $oldCount) { Remove-Item Env:GIT_CONFIG_COUNT -ErrorAction SilentlyContinue } else { $env:GIT_CONFIG_COUNT = $oldCount }
+        if ($null -eq $oldKey0) { Remove-Item Env:GIT_CONFIG_KEY_0 -ErrorAction SilentlyContinue } else { $env:GIT_CONFIG_KEY_0 = $oldKey0 }
+        if ($null -eq $oldValue0) { Remove-Item Env:GIT_CONFIG_VALUE_0 -ErrorAction SilentlyContinue } else { $env:GIT_CONFIG_VALUE_0 = $oldValue0 }
+    }
+
+    if (-not (Test-Path -LiteralPath (Join-Path $localRepository ".git") -PathType Container)) {
+        throw "Git clone did not produce the expected repository."
+    }
+
+    return $localRepository
+}
+
+try {
+    Write-Stage "MosPolytech complete online installer"
+    Write-Host "The installer downloads software directly from official providers."
+    Write-Host "No OfflineKit, USB drive, winget or preinstalled Git is required."
+    Write-Host "Log: $logPath"
+
+    Assert-Windows11X64
+
+    if (-not (Get-Command "curl.exe" -ErrorAction SilentlyContinue)) {
+        throw "curl.exe is not available. This installer requires the Windows 11 curl.exe component used by sync.ps1."
+    }
+
+    if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
+        Write-Host "No WorkspacePath supplied. Existing polytech_lab folders will be detected automatically; otherwise only the user environment is configured."
+    }
+    elseif (-not (Test-Path -LiteralPath (Join-Path $WorkspacePath "CMakeLists.txt") -PathType Leaf)) {
+        throw "WorkspacePath must point to a CMake project root: $WorkspacePath"
+    }
+
+    if (-not (Install-GitForWindows)) {
+        return
+    }
+
+    $gitCommandDirectory = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Git\cmd"
+    $gitBinDirectory = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Git\bin"
+    $env:Path = (@($gitCommandDirectory, $gitBinDirectory, $env:Path) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | Select-Object -Unique) -join ";"
+
+    if (-not (Get-Command "git.exe" -ErrorAction SilentlyContinue)) {
+        throw "Git was installed but git.exe is not available in PATH. Reopen PowerShell and run install-all.ps1 again."
+    }
+
+    $resolvedRepository = Get-LocalRepository
+
+    Install-VSCode
+
+    $codeDirectory = Join-Path $env:LOCALAPPDATA "Programs\Microsoft VS Code\bin"
+    $env:Path = (@($codeDirectory, $env:Path) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | Select-Object -Unique) -join ";"
+
+    if (-not (Get-VSCodeCliPath)) {
+        throw "VS Code was installed but its CLI could not be located."
+    }
+
+    $buildToolsPath = Install-VisualStudioBuildTools
+    if (-not $buildToolsPath) {
+        return
+    }
+
+    Write-Stage "Applying clangd, extensions and shared VS Code configuration"
+
+    $setupScript = Join-Path $resolvedRepository "setup.ps1"
+    if (-not (Test-Path -LiteralPath $setupScript -PathType Leaf)) {
+        throw "setup.ps1 is missing from the cloned repository."
+    }
+
+    if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
+        & $setupScript
+    }
+    else {
+        & $setupScript -WorkspacePath $WorkspacePath
+    }
+
+    if (-not $?) {
+        throw "The shared VS Code configuration did not complete successfully."
+    }
+
+    Write-Host ""
+    Write-Host "MOSPOLYTECH ENVIRONMENT INSTALLED SUCCESSFULLY." -ForegroundColor Green
+    Write-Host "Installed or verified: Git for Windows, VS Code, Visual Studio 2026 Build Tools, MSVC x64/x86, Windows SDK, CMake, Ninja, clangd and repository extensions."
+    Write-Host "The shared settings, keybindings and Git Bash terminal profile have been applied."
+    Write-Host "Repository clone: $resolvedRepository"
+    if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
+        Write-Host "No project source code was copied. To configure a lab project later, run:"
+        Write-Host ('  .\setup.ps1 -WorkspacePath "D:\path\to\polytech_lab"')
+    }
+    Write-Host "Installation log: $logPath"
+}
+catch {
+    Write-Host ""
+    Write-Host ("INSTALLATION FAILED: {0}" -f $_.Exception.Message) -ForegroundColor Red
+    Write-Host "Review the transcript before retrying: $logPath" -ForegroundColor Yellow
+    throw
+}
+finally {
+    if ($transcriptStarted) {
+        try { Stop-Transcript | Out-Null } catch { }
+    }
+}
