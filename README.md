@@ -11,8 +11,8 @@ This repository contains one shared Windows configuration for the MosPolytech C+
 3. Reports all missing C++ components together and stops before applying the VS Code configuration if the toolchain is incomplete.
 4. Downloads the official Windows x64 clangd 23.1.0 archive, verifies its SHA-256 digest, and installs it under `%LOCALAPPDATA%\Programs\clangd\23.1.0\`.
 5. Applies the shared user settings and keybindings. Git Bash is configured as the default integrated terminal; PowerShell and Command Prompt remain available.
-6. Installs the extensions listed in `extensions.txt`. clangd extension 0.6.0 and Microsoft C/C++ 1.35.6 are pinned and their installed versions are checked.
-7. If `polytech_lab` is found, backs up its current `.vscode` configuration, applies the shared workspace files, and prepares C++20 and SeaBattle C++17 compilation databases. It configures CMake but does not compile programs.
+6. Installs the extensions listed in `extensions.txt` **before changing active VS Code settings**. clangd extension 0.6.0 and Microsoft C/C++ 1.35.6 are pinned; both versions are verified after installation. If the required clangd extension cannot be installed or verified, the current user and workspace settings are left unchanged.
+7. After required extensions are verified, backs up the current user and workspace configuration, applies the shared files, and prepares C++20 and SeaBattle C++17 compilation databases. It configures CMake but does not compile programs. If applying settings or preparing either compilation database fails, the previous user settings, keybindings, workspace `.vscode` folder, and root `build-msvc.bat` are restored from the backup.
 8. If `polytech_lab` is not present, it skips only the workspace-specific steps. VS Code user settings and extensions can still be configured.
 
 Existing VS Code `settings.json`, `keybindings.json`, and workspace `.vscode` files are backed up under `%USERPROFILE%\VSCode-Settings-Backups\<timestamp>` before replacement. The shared user settings and keybindings are authoritative, so add personal preferences to this repository if they should be reproduced on every device.
