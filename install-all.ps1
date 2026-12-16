@@ -20,6 +20,8 @@ $transcriptStarted = $false
 
 New-Item -ItemType Directory -Path $cacheRoot, $logRoot -Force | Out-Null
 $logPath = Join-Path $logRoot ("install-all-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".log")
+$hostOsVersion = [Environment]::OSVersion.Version
+$isWindows10Host = ($hostOsVersion.Major -eq 10 -and $hostOsVersion.Build -lt 22000)
 
 try {
     Start-Transcript -Path $logPath -Force | Out-Null
@@ -35,7 +37,7 @@ function Write-Stage {
     Write-Host ("=== {0} ===" -f $Message) -ForegroundColor Cyan
 }
 
-function Assert-Windows11X64 {
+function Assert-SupportedWindowsX64 {
     $version = [Environment]::OSVersion.Version
     $architecture = $env:PROCESSOR_ARCHITEW6432
     if ([string]::IsNullOrWhiteSpace($architecture)) {
@@ -45,9 +47,13 @@ function Assert-Windows11X64 {
     if ([Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT -or
         -not [Environment]::Is64BitOperatingSystem -or
         $architecture -ne "AMD64" -or
-        $version.Major -lt 10 -or
-        ($version.Major -eq 10 -and $version.Build -lt 22000)) {
-        throw "This installer requires Windows 11 x64 or newer. Detected build: $($version.Build), architecture: $architecture."
+        $version.Major -ne 10 -or
+        $version.Build -lt 18363) {
+        throw "This installer requires Windows 10 version 1909 (build 18363) or newer, or Windows 11, x64. Detected build: $($version.Build), architecture: $architecture."
+    }
+
+    if ($version.Build -lt 22000) {
+        Write-Warning "Windows 10 detected. The installer will use Visual Studio 2022 Build Tools. Windows 10 Home/Pro reached end of standard support on October 14, 2025; keep the OS enrolled in ESU or consider upgrading to Windows 11."
     }
 }
 
@@ -146,10 +152,39 @@ function Get-CompleteBuildToolsPath {
         return $null
     }
 
-    $instances = @(& $vswhere -all -products '*' -property installationPath 2>$null)
+    $vswhereOutput = @(& $vswhere -all -products '*' -format json 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $vswhereOutput.Count -eq 0) {
+        return $null
+    }
+
+    try {
+        $instances = @(($vswhereOutput -join [Environment]::NewLine) | ConvertFrom-Json)
+    }
+    catch {
+        return $null
+    }
+
+    $instances = @($instances | Sort-Object {
+        try { [version]$_.installationVersion } catch { [version]"0.0" }
+    } -Descending)
+
     foreach ($instance in $instances) {
-        if ([string]::IsNullOrWhiteSpace($instance)) { continue }
-        $root = $instance.Trim()
+        try {
+            $instanceVersion = [version]$instance.installationVersion
+        }
+        catch {
+            continue
+        }
+
+        # Windows 10 uses the supported Visual Studio 2022 (17.x) toolchain.
+        if ($isWindows10Host -and $instanceVersion.Major -ne 17) {
+            continue
+        }
+
+        $root = [string]$instance.installationPath
+        if ([string]::IsNullOrWhiteSpace($root) -or -not (Test-Path -LiteralPath $root -PathType Container)) {
+            continue
+        }
 
         $vsDevCmd = Join-Path $root "Common7\Tools\VsDevCmd.bat"
         $cmake = Join-Path $root "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
@@ -181,6 +216,7 @@ function Get-CompleteBuildToolsPath {
         $sdk = Get-ChildItem -LiteralPath $sdkIncludeRoot -Directory -ErrorAction SilentlyContinue |
             Where-Object {
                 $_.Name -match '^10\.0\.\d+\.\d+$' -and
+                ([version]$_.Name -ge [version]"10.0.19041.0") -and
                 (Test-Path (Join-Path $_.FullName "ucrt") -PathType Container) -and
                 (Test-Path (Join-Path $_.FullName "shared") -PathType Container) -and
                 (Test-Path (Join-Path $_.FullName "um") -PathType Container)
@@ -201,7 +237,6 @@ function Get-CompleteBuildToolsPath {
 
     return $null
 }
-
 function Install-GitForWindows {
     if (Get-GitBashPath) {
         Write-Host "Git for Windows is already installed." -ForegroundColor Green
@@ -288,18 +323,44 @@ function Get-InstalledVisualStudioPath {
         return $null
     }
 
-    $instances = @(& $vswhere -all -products '*' -property installationPath 2>$null)
+    $vswhereOutput = @(& $vswhere -all -products '*' -format json 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $vswhereOutput.Count -eq 0) {
+        return $null
+    }
+
+    try {
+        $instances = @(($vswhereOutput -join [Environment]::NewLine) | ConvertFrom-Json)
+    }
+    catch {
+        return $null
+    }
+
+    $instances = @($instances | Sort-Object {
+        try { [version]$_.installationVersion } catch { [version]"0.0" }
+    } -Descending)
+
     foreach ($instance in $instances) {
-        if ([string]::IsNullOrWhiteSpace($instance)) { continue }
-        $root = $instance.Trim()
-        if (Test-Path -LiteralPath $root -PathType Container) {
+        try {
+            $instanceVersion = [version]$instance.installationVersion
+        }
+        catch {
+            continue
+        }
+
+        # Do not try to modify a newer Visual Studio release on a Windows 10 host.
+        # Install VS 2022 Build Tools side-by-side instead when no 17.x instance exists.
+        if ($isWindows10Host -and $instanceVersion.Major -ne 17) {
+            continue
+        }
+
+        $root = [string]$instance.installationPath
+        if (-not [string]::IsNullOrWhiteSpace($root) -and (Test-Path -LiteralPath $root -PathType Container)) {
             return $root
         }
     }
 
     return $null
 }
-
 function Install-VisualStudioBuildTools {
     $completePath = Get-CompleteBuildToolsPath
     if ($completePath) {
@@ -322,28 +383,48 @@ function Install-VisualStudioBuildTools {
         Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
         Select-Object -First 1
 
+    if ($isWindows10Host) {
+        $sdkComponent = "Microsoft.VisualStudio.Component.Windows10SDK.19041"
+    }
+    else {
+        $sdkComponent = "Microsoft.VisualStudio.Component.Windows11SDK.26100"
+    }
+
     if ($existingVisualStudioPath) {
         if (-not $visualStudioInstaller) {
-            throw "Visual Studio was detected at '$existingVisualStudioPath', but Visual Studio Installer setup.exe was not found. Open Visual Studio Installer once, then rerun install-all.ps1."
+            throw "Visual Studio 2022 was detected at '$existingVisualStudioPath', but Visual Studio Installer setup.exe was not found. Open Visual Studio Installer once, then rerun install-all.ps1."
         }
 
         Write-Stage "Adding the required C++ components to the existing Visual Studio installation"
         Write-Host "Existing Visual Studio will be modified in place; the IDE will not be removed or replaced." -ForegroundColor Yellow
         Write-Host "Target instance: $existingVisualStudioPath"
 
-        $argumentLine = 'modify --installPath "{0}" --add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.VC.CMake.Project --add Microsoft.VisualStudio.Component.Windows11SDK.26100 --passive --norestart' -f $existingVisualStudioPath
+        $argumentLine = 'modify --installPath "{0}" --add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.VC.CMake.Project --add {1} --passive --norestart' -f $existingVisualStudioPath, $sdkComponent
         $process = Start-Process -FilePath $visualStudioInstaller -ArgumentList $argumentLine -Wait -PassThru
     }
     else {
         Write-Stage "Installing Visual Studio Build Tools with MSVC, Windows SDK, CMake and Ninja"
 
-        $bootstrapper = Join-Path $cacheRoot "vs_BuildTools.exe"
-        Get-VerifiedDownload -Uri "https://aka.ms/vs/stable/vs_buildtools.exe" -Destination $bootstrapper | Out-Null
+        if ($isWindows10Host) {
+            # Visual Studio 2026 requires Windows 11. Use the VS 2022 17.x channel on Windows 10.
+            $bootstrapperName = "vs_BuildTools_2022.exe"
+            $bootstrapperUri = "https://aka.ms/vs/17/release/vs_BuildTools.exe"
+            $installPath = Join-Path $programFilesX86 "Microsoft Visual Studio\2022\BuildTools"
+            Write-Host "Windows 10 detected. Installing Visual Studio 2022 Build Tools (17.x)." -ForegroundColor Yellow
+        }
+        else {
+            $bootstrapperName = "vs_BuildTools_2026.exe"
+            $bootstrapperUri = "https://aka.ms/vs/stable/vs_buildtools.exe"
+            $installPath = Join-Path $programFilesX86 "Microsoft Visual Studio\18\BuildTools"
+            Write-Host "Windows 11 detected. Installing the current Visual Studio Build Tools release." -ForegroundColor Yellow
+        }
 
-        $installPath = Join-Path $programFilesX86 "Microsoft Visual Studio\18\BuildTools"
-        $argumentLine = '--installPath "{0}" --add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.VC.CMake.Project --add Microsoft.VisualStudio.Component.Windows11SDK.26100 --lang en-US --passive --norestart --wait' -f $installPath
+        $bootstrapper = Join-Path $cacheRoot $bootstrapperName
+        Get-VerifiedDownload -Uri $bootstrapperUri -Destination $bootstrapper | Out-Null
 
-        Write-Host "No existing Visual Studio instance was found. Installing standalone Build Tools." -ForegroundColor Yellow
+        $argumentLine = '--installPath "{0}" --add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.VC.CMake.Project --add {1} --lang en-US --passive --norestart --wait' -f $installPath, $sdkComponent
+
+        Write-Host "No compatible Visual Studio C++ instance was found. Installing standalone Build Tools." -ForegroundColor Yellow
         Write-Host "Do not close the Visual Studio Setup progress window." -ForegroundColor Yellow
         $process = Start-Process -FilePath $bootstrapper -ArgumentList $argumentLine -Wait -PassThru
     }
@@ -361,13 +442,12 @@ function Install-VisualStudioBuildTools {
 
     $completePath = Get-CompleteBuildToolsPath
     if (-not $completePath) {
-        throw "Visual Studio Setup completed, but a complete MSVC, Windows SDK, CMake and Ninja toolchain was not detected. Check the Visual Studio Installer log."
+        throw "Visual Studio Setup completed, but a complete MSVC, Windows SDK 10.0.19041 or newer, CMake and Ninja toolchain was not detected. Check the Visual Studio Installer log."
     }
 
     Write-Host "Complete Visual Studio C++ toolchain verified: $completePath" -ForegroundColor Green
     return $completePath
 }
-
 function Get-LocalRepository {
     if (Test-Path -LiteralPath (Join-Path $localRepository ".git") -PathType Container) {
         $currentBranch = (& git.exe -C $localRepository branch --show-current 2>$null | Select-Object -First 1)
@@ -407,10 +487,10 @@ try {
     Write-Host "No OfflineKit, USB drive, winget or preinstalled Git is required."
     Write-Host "Log: $logPath"
 
-    Assert-Windows11X64
+    Assert-SupportedWindowsX64
 
     if (-not (Get-Command "curl.exe" -ErrorAction SilentlyContinue)) {
-        throw "curl.exe is not available. This installer requires the Windows 11 curl.exe component used by sync.ps1."
+        throw "curl.exe is not available. This installer requires the Windows 10/11 curl.exe component used by sync.ps1."
     }
 
     if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
