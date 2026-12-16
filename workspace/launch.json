@@ -28,7 +28,7 @@
                 "name": "PATH",
                 "value": "${env:PATH};${workspaceFolder}/lab10_sea_battle/build"
             }],
-            "console": "externalTerminal",
+            "console": "integratedTerminal",
             "preLaunchTask": "SeaBattle: Build Server"
         }
     ]
