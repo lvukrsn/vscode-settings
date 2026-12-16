@@ -160,6 +160,21 @@ try {
     Assert-ValidSignature -Path $vsCodeInstaller
     Assert-ValidSignature -Path $gitInstaller
     Assert-ValidSignature -Path $layoutSource
+    $layoutRoot = Join-Path $kitRoot ($layoutRelative.Replace("/", "\"))
+    foreach ($requiredLayoutFile in @("Catalog.json", "ChannelManifest.json", "response.json")) {
+        if (-not (Test-Path -LiteralPath (Join-Path $layoutRoot $requiredLayoutFile) -PathType Leaf)) {
+            throw "Offline Build Tools layout is incomplete: $requiredLayoutFile is missing."
+        }
+    }
+    $packagesRoot = Join-Path $layoutRoot "packages"
+    if (-not (Test-Path -LiteralPath $packagesRoot -PathType Container)) {
+        throw "Offline Build Tools packages directory is missing."
+    }
+    $packageFiles = @(Get-ChildItem -LiteralPath $packagesRoot -File -Recurse -Force)
+    if ($packageFiles.Count -lt 10) { throw "Offline Build Tools layout contains too few packages." }
+    $packageBytes = [long](($packageFiles | Measure-Object -Property Length -Sum).Sum)
+    if ($packageBytes -lt 256MB) { throw "Offline Build Tools package payload is incomplete." }
+
 
     # Install Git for Windows from the local installer if Git Bash is absent.
     if (-not (Find-GitBash)) {

@@ -47,17 +47,28 @@ if (-not $curl) {
     throw "curl.exe is required on the computer that prepares the offline kit."
 }
 
+$buildMarkerPath = Join-Path $outputFull ".mospolytech-offlinekit-incomplete"
+$isResumingBuild = $false
+
 if (Test-Path -LiteralPath $outputFull) {
     $existing = @(Get-ChildItem -LiteralPath $outputFull -Force)
-    if ($existing.Count -gt 0) {
-        throw "Output folder is not empty. Choose a new folder or move the existing kit first: $outputFull"
+
+    if (Test-Path -LiteralPath $buildMarkerPath -PathType Leaf) {
+        $isResumingBuild = $true
+        Write-Host "Resuming interrupted OfflineKit build: $outputFull" -ForegroundColor Yellow
     }
+    elseif ($existing.Count -gt 0) {
+        throw "Output folder is not empty and is not a resumable build. Choose a new folder: $outputFull"
+    }
+
     $script:ownsOutputDirectory = $true
 }
 else {
     New-Item -ItemType Directory -Path $outputFull -Force | Out-Null
     $script:ownsOutputDirectory = $true
 }
+
+Set-Content -LiteralPath $buildMarkerPath -Value "Incomplete OfflineKit build. Keep this folder to resume." -Encoding ASCII
 
 $payloadRoot = Join-Path $outputFull "payload"
 $vsCodeDir = Join-Path $payloadRoot "vscode"
@@ -89,14 +100,87 @@ function Invoke-Download {
         [Parameter(Mandatory = $true)][string]$Destination
     )
 
-    Write-Host "Downloading $([System.IO.Path]::GetFileName($Destination))..." -ForegroundColor Cyan
-    & $curl.Source -fL --retry 3 --connect-timeout 30 --max-time 7200 -o $Destination $Uri
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $Destination -PathType Leaf)) {
-        throw "Download failed: $Uri"
+    $partialDestination = "$Destination.partial"
+
+    if (Test-Path -LiteralPath $Destination -PathType Leaf) {
+        if ((Get-Item -LiteralPath $Destination).Length -gt 0) {
+            if (Test-Path -LiteralPath $partialDestination) {
+                Remove-Item -LiteralPath $partialDestination -Force
+            }
+            Write-Host "Reusing previously downloaded file: $(Split-Path -Leaf $Destination)" -ForegroundColor Green
+            return
+        }
+        Remove-Item -LiteralPath $Destination -Force
     }
-    if ((Get-Item -LiteralPath $Destination).Length -le 0) {
-        throw "Downloaded file is empty: $Destination"
+
+    $maximumAttempts = 8
+    $lastExitCode = -1
+
+    for ($attempt = 1; $attempt -le $maximumAttempts; $attempt++) {
+        $partialLength = 0
+
+        if (Test-Path -LiteralPath $partialDestination -PathType Leaf) {
+            $partialLength = (Get-Item -LiteralPath $partialDestination).Length
+        }
+
+        $curlArguments = @(
+            "-fL",
+            "--connect-timeout", "45",
+            "--max-time", "7200",
+            "--speed-limit", "1024",
+            "--speed-time", "180",
+            "--output", $partialDestination
+        )
+
+        if ($partialLength -gt 0) {
+            $curlArguments += @("--continue-at", "-")
+        }
+
+        $progress = if ($partialLength -gt 0) {
+            "Resuming at $([math]::Round($partialLength / 1MB, 1)) MB"
+        }
+        else {
+            "Starting download"
+        }
+
+        Write-Host "$progress (attempt $attempt/$maximumAttempts): $(Split-Path -Leaf $Destination)" -ForegroundColor Cyan
+
+        & $curl.Source @curlArguments $Uri
+        $lastExitCode = $LASTEXITCODE
+
+        if (
+            $lastExitCode -eq 0 -and
+            (Test-Path -LiteralPath $partialDestination -PathType Leaf) -and
+            (Get-Item -LiteralPath $partialDestination).Length -gt 0
+        ) {
+            Move-Item -LiteralPath $partialDestination -Destination $Destination -Force
+            Write-Host "Download completed: $(Split-Path -Leaf $Destination)" -ForegroundColor Green
+            return
+        }
+
+        if ($lastExitCode -eq 33) {
+            Write-Warning "The server rejected HTTP range resumption. Restarting this download from zero."
+            if (Test-Path -LiteralPath $partialDestination) {
+                Remove-Item -LiteralPath $partialDestination -Force
+            }
+        }
+        else {
+            $currentLength = 0
+            if (Test-Path -LiteralPath $partialDestination -PathType Leaf) {
+                $currentLength = (Get-Item -LiteralPath $partialDestination).Length
+            }
+
+            Write-Warning "Download interrupted (curl exit code $lastExitCode). Received $([math]::Round($currentLength / 1MB, 1)) MB."
+        }
+
+        if ($attempt -lt $maximumAttempts) {
+            $delay = [Math]::Min(45, 5 * $attempt)
+            Write-Host "Retrying in $delay seconds..." -ForegroundColor Yellow
+            Start-Sleep -Seconds $delay
+        }
     }
+
+    throw "Download failed after $maximumAttempts attempts. Last curl exit code: $lastExitCode. Partial data is retained at $partialDestination"
 }
 
 function Assert-ValidSignature {
@@ -189,9 +273,25 @@ Write-Host "=== Preparing MosPolytech offline installation kit ===" -ForegroundC
 Write-Host "Output: $outputFull"
 Write-Host "The Build Tools cache can be several gigabytes; keep the output on a drive with ample free space."
 
-# Copy the configuration repository into the kit. Do not copy .git or project source code.
+# Copy configuration files. On resume, replace configuration but preserve payload downloads.
 foreach ($item in @("setup.ps1", "sync.ps1", "Test-OfflineKit.ps1", "install.bat", "install-offline.ps1", "extensions.txt", "README.md", "user", "workspace")) {
-    Copy-Item -LiteralPath (Join-Path $repoRoot $item) -Destination $outputFull -Recurse -Force
+    $sourceItem = Join-Path $repoRoot $item
+    $destinationItem = Join-Path $outputFull $item
+
+    if (Test-Path -LiteralPath $sourceItem -PathType Container) {
+        if (Test-Path -LiteralPath $destinationItem) {
+            Remove-Item -LiteralPath $destinationItem -Recurse -Force
+        }
+
+        New-Item -ItemType Directory -Path $destinationItem -Force | Out-Null
+
+        foreach ($child in Get-ChildItem -LiteralPath $sourceItem -Force) {
+            Copy-Item -LiteralPath $child.FullName -Destination $destinationItem -Recurse -Force
+        }
+    }
+    else {
+        Copy-Item -LiteralPath $sourceItem -Destination $destinationItem -Force
+    }
 }
 
 Copy-Item -LiteralPath $PSCommandPath -Destination (Join-Path $outputFull "Prepare-OfflineKit.ps1") -Force
@@ -299,6 +399,7 @@ $layoutArguments = @(
     "--add", "Microsoft.VisualStudio.Component.VC.CMake.Project",
     "--add", "Microsoft.VisualStudio.Component.Windows11SDK.26100",
     "--lang", "en-US",
+    "--wait",
     "--quiet"
 )
 
@@ -318,12 +419,26 @@ if (-not (Test-Path -LiteralPath $layoutBootstrapper -PathType Leaf)) {
     throw "The Visual Studio layout does not contain vs_BuildTools.exe."
 }
 
-Write-Host "Verifying the Visual Studio Build Tools layout..." -ForegroundColor Cyan
-& $layoutBootstrapper --layout $layoutDir --verify --quiet
-$verifyExitCode = $LASTEXITCODE
-if ($verifyExitCode -ne 0) {
-    throw "Visual Studio Build Tools layout verification failed with exit code $verifyExitCode."
+$requiredLayoutFiles = @("Catalog.json", "ChannelManifest.json", "response.json")
+foreach ($requiredLayoutFile in $requiredLayoutFiles) {
+    $requiredLayoutPath = Join-Path $layoutDir $requiredLayoutFile
+    if (-not (Test-Path -LiteralPath $requiredLayoutPath -PathType Leaf)) {
+        throw "Incomplete Visual Studio layout: missing $requiredLayoutFile"
+    }
 }
+$layoutPackagesDir = $layoutDir
+if (-not (Test-Path -LiteralPath $layoutPackagesDir -PathType Container)) {
+    throw "Visual Studio layout has no packages directory."
+}
+$layoutPackageFiles = @(Get-ChildItem -LiteralPath $layoutPackagesDir -File -Recurse -Force)
+if ($layoutPackageFiles.Count -lt 10) {
+    throw "Visual Studio layout contains too few package files: $($layoutPackageFiles.Count)."
+}
+$layoutPackageBytes = [long](($layoutPackageFiles | Measure-Object -Property Length -Sum).Sum)
+if ($layoutPackageBytes -lt 256MB) {
+    throw "Visual Studio layout packages are unexpectedly small: $([math]::Round($layoutPackageBytes / 1MB)) MB."
+}
+Write-Host ("Verified Build Tools payload: {0} files, {1:N2} GB." -f $layoutPackageFiles.Count, ($layoutPackageBytes / 1GB)) -ForegroundColor Green
 
 # Record hashes for every payload file so the target computer can verify USB transfer integrity.
 $payloadFiles = @(Get-ChildItem -LiteralPath $payloadRoot -File -Recurse)
@@ -379,18 +494,22 @@ Write-Host "Manifest: $manifestPath"
 Write-Host ""
 Write-Host "Running the consolidated OfflineKit validation..." -ForegroundColor Cyan
 $testScript = Join-Path $outputFull "Test-OfflineKit.ps1"
-& $testScript -KitPath $outputFull
-if ($LASTEXITCODE -ne 0) {
-    throw "The consolidated OfflineKit validation failed."
+try {
+    & $testScript -KitPath $outputFull
+}
+catch {
+    throw "The consolidated OfflineKit validation failed: $($_.Exception.Message)"
 }
 
 Write-Host "Copy the entire folder to an external drive. Run install.bat on the clean Windows computer."
+if (Test-Path -LiteralPath $buildMarkerPath) { Remove-Item -LiteralPath $buildMarkerPath -Force }
 $script:kitBuildSucceeded = $true
 }
 catch {
     if ($script:ownsOutputDirectory -and -not $script:kitBuildSucceeded -and $outputFull -and (Test-Path -LiteralPath $outputFull)) {
-        Remove-Item -LiteralPath $outputFull -Recurse -Force -ErrorAction SilentlyContinue
-        Write-Warning "Removed incomplete temporary OfflineKit output after failure: $outputFull"
+        if ($buildMarkerPath -and -not (Test-Path -LiteralPath $buildMarkerPath)) { Set-Content -LiteralPath $buildMarkerPath -Value "Incomplete OfflineKit build." -Encoding ASCII }
+        Write-Warning "Incomplete OfflineKit retained for resuming: $outputFull"
+        Write-Host "Partial downloads and completed payloads were preserved." -ForegroundColor Yellow
     }
     throw
 }

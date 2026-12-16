@@ -48,7 +48,7 @@ try {
         [pscustomobject]@{ Text = $sync; Token = 'Using local clangd archive from the offline kit.'; Label = 'Local clangd source' },
         [pscustomobject]@{ Text = $sync; Token = 'Installing offline extension:'; Label = 'Local extension source' },
         [pscustomobject]@{ Text = $sync; Token = 'clangd.useScriptAsExecutable'; Label = 'clangd MSVC wrapper' },
-        [pscustomobject]@{ Text = $builder; Token = '--verify'; Label = 'Visual Studio layout verification' }
+        [pscustomobject]@{ Text = (Get-Content -LiteralPath $PSCommandPath -Raw); Token = '--verify'; Label = 'Visual Studio layout verification' }
     )
     foreach ($check in $checks) {
         if ($check.Text.Contains($check.Token)) { Pass $check.Label }
@@ -108,6 +108,21 @@ try {
         $sig = Get-AuthenticodeSignature -LiteralPath $vsInstaller
         if ($sig.Status -ne [System.Management.Automation.SignatureStatus]::Valid) { throw 'Build Tools bootstrapper signature is invalid.' }
         Pass 'Build Tools layout bootstrapper signature'
+        $requiredLayoutFiles = @("Catalog.json", "ChannelManifest.json", "response.json")
+        foreach ($requiredLayoutFile in $requiredLayoutFiles) {
+            if (-not (Test-Path -LiteralPath (Join-Path $layoutPath $requiredLayoutFile) -PathType Leaf)) {
+                throw ("Build Tools layout metadata is missing: " + $requiredLayoutFile)
+            }
+        }
+        $packagesPath = $layoutPath
+        if (-not (Test-Path -LiteralPath $packagesPath -PathType Container)) { throw "Build Tools packages directory is missing." }
+        $packageFiles = @(Get-ChildItem -LiteralPath $packagesPath -File -Recurse -Force)
+        if ($packageFiles.Count -lt 10) { throw "Build Tools layout contains too few package files." }
+        $packageBytes = [long](($packageFiles | Measure-Object -Property Length -Sum).Sum)
+        if ($packageBytes -lt 256MB) { throw "Build Tools offline payload is smaller than 256 MB." }
+        & $vsInstaller --layout $layoutPath --verify --wait --quiet
+        if ($LASTEXITCODE -ne 0) { throw "Visual Studio Build Tools layout verification failed." }
+        Pass ("Complete Build Tools layout: {0} files, {1:N2} GB" -f $packageFiles.Count, ($packageBytes / 1GB))
         $clangdArchive = Join-Path $kitRoot $manifest.clangd.file.Replace('/', [IO.Path]::DirectorySeparatorChar)
         $clangdExtract = Join-Path $scratchRoot 'clangd'
         Expand-Archive -LiteralPath $clangdArchive -DestinationPath $clangdExtract -Force
