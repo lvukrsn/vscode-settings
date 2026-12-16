@@ -468,7 +468,7 @@ try {
 
     Write-Host ""
     Write-Host "MOSPOLYTECH ENVIRONMENT INSTALLED SUCCESSFULLY." -ForegroundColor Green
-    Write-Host "Installed or verified: Git for Windows, VS Code, Visual Studio 2026 Build Tools, MSVC x64/x86, Windows SDK, CMake, Ninja, clangd and repository extensions."
+    Write-Host "Installed or verified: Git for Windows, VS Code, a Visual Studio C++ toolchain (existing Visual Studio instance or standalone Build Tools), MSVC x64/x86, Windows SDK, CMake, Ninja, clangd and repository extensions."
     Write-Host "The shared settings, keybindings and Git Bash terminal profile have been applied."
     Write-Host "Repository clone: $resolvedRepository"
     if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
