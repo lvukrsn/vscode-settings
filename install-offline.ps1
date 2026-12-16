@@ -281,7 +281,7 @@ EnableFSMonitor=Disabled
             "--add", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
             "--add", "Microsoft.VisualStudio.Component.VC.CMake.Project",
             "--add", "Microsoft.VisualStudio.Component.Windows11SDK.26100",
-            "--lang", "en-US"
+            "--addProductLang", "en-US"
         )
         & $localLayoutExe @buildToolsArguments
         $buildToolsExitCode = $LASTEXITCODE
