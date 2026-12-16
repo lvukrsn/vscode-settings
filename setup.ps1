@@ -64,8 +64,10 @@ function Get-GitBashPath {
             }
         }
 
-        $execPath = (& $gitPath --exec-path 2>$null | Select-Object -First 1)
-        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($execPath)) {
+        $execPathOutput = @(& $gitPath --exec-path 2>$null)
+        $execPathExitCode = $LASTEXITCODE
+        $execPath = ($execPathOutput -join [Environment]::NewLine).Trim()
+        if ($execPathExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($execPath)) {
             $gitRoot = $execPath.Trim()
             for ($level = 0; $level -lt 3; $level++) {
                 $gitRoot = Split-Path -Parent $gitRoot
