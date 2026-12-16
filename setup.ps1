@@ -1,7 +1,8 @@
 #requires -Version 5.1
 [CmdletBinding()]
 param(
-    [string]$WorkspacePath
+    [string]$WorkspacePath,
+    [string]$OfflineRoot
 )
 
 $ErrorActionPreference = "Stop"
@@ -142,6 +143,13 @@ if ([Environment]::OSVersion.Version.Major -lt 10) {
 $repoRoot = $PSScriptRoot
 $syncScript = Join-Path $repoRoot "sync.ps1"
 
+if (-not [string]::IsNullOrWhiteSpace($OfflineRoot)) {
+    if (-not (Test-Path -LiteralPath (Join-Path $OfflineRoot "offline-manifest.json") -PathType Leaf)) {
+        throw "OfflineRoot must point to a complete offline kit containing offline-manifest.json: $OfflineRoot"
+    }
+    $OfflineRoot = (Resolve-Path -LiteralPath $OfflineRoot).Path
+}
+
 if (-not (Test-Path -LiteralPath $syncScript -PathType Leaf)) {
     throw "sync.ps1 was not found: $syncScript"
 }
@@ -166,6 +174,9 @@ elseif (-not (Test-Path -LiteralPath (Join-Path $WorkspacePath "CMakeLists.txt")
 $syncParameters = @{
     InstallExtensions = $true
 }
+if (-not [string]::IsNullOrWhiteSpace($OfflineRoot)) {
+    $syncParameters["OfflineRoot"] = $OfflineRoot
+}
 
 if (-not [string]::IsNullOrWhiteSpace($WorkspacePath)) {
     $syncParameters["WorkspacePath"] = (Resolve-Path -LiteralPath $WorkspacePath).Path
@@ -175,6 +186,9 @@ else {
     Write-Warning "polytech_lab was not found. VS Code user settings and extensions will be configured; workspace-specific files and compilation databases will be skipped."
 }
 $preflightParameters = @{}
+if (-not [string]::IsNullOrWhiteSpace($OfflineRoot)) {
+    $preflightParameters["OfflineRoot"] = $OfflineRoot
+}
 if ($syncParameters.ContainsKey("WorkspacePath")) {
     $preflightParameters["WorkspacePath"] = $syncParameters["WorkspacePath"]
 }
@@ -196,6 +210,10 @@ if (-not $gitBashPath) {
 }
 
 if ($missingApps.Count -gt 0) {
+    if (-not [string]::IsNullOrWhiteSpace($OfflineRoot)) {
+        throw "VS Code or Git Bash is missing. Run install.bat from the offline kit so local installers can be applied; setup.ps1 does not install base applications in offline mode."
+    }
+
     $winGetPath = Get-WinGetPath
 
     if (-not $winGetPath) {
