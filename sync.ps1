@@ -725,7 +725,7 @@ if ($InstallExtensions) {
                         }
                     }
 
-                    # Without a verified registry record and marker, repair the installation.
+                    # Without a matching win32-x64 registry record and package identity, repair the installation.
                 }
 
                 if ($extensionIsCurrent) {
