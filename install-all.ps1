@@ -890,10 +890,10 @@ try {
     Assert-SupportedWindowsX64
 
     if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
-        Write-Host "No WorkspacePath supplied. Existing polytech_lab folders will be detected automatically; otherwise only the user environment is configured."
+        Write-Host "No WorkspacePath supplied. The installer will configure user-level VS Code settings only; no project folder will be selected automatically."
     }
-    elseif (-not (Test-Path -LiteralPath (Join-Path $WorkspacePath "CMakeLists.txt") -PathType Leaf)) {
-        throw "WorkspacePath must point to a CMake project root: $WorkspacePath"
+    elseif (-not (Test-Path -LiteralPath $WorkspacePath -PathType Container)) {
+        throw "WorkspacePath must point to an existing folder containing the user's labs: $WorkspacePath"
     }
 
     if (-not (Install-GitForWindows)) {
