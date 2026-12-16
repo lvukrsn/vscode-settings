@@ -161,6 +161,7 @@ $outputExe = Join-Path $sourceDirectory ($baseName + ".exe")
 $outputPdb = Join-Path $sourceDirectory ($baseName + ".pdb")
 $tempObjectDirectory = Join-Path $env:TEMP ("MosPolytech-ActiveCpp-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tempObjectDirectory -Force | Out-Null
+$compilerPdb = Join-Path $tempObjectDirectory ($baseName + ".compiler.pdb")
 
 $compilerArguments = @(
     "/nologo",
@@ -169,17 +170,25 @@ $compilerArguments = @(
     "/Od",
     "/std:c++20",
     ("/Fo" + $tempObjectDirectory + "\"),
-    "/Fd$outputPdb",
+    "/Fd$compilerPdb",
     "/Fe$outputExe"
 )
 $compilerArguments += $sourceFiles
 
-# Link local import/static libraries and use the active lab folder as the DLL search path.
+# Link local import/static libraries. The EXE folder is also the runtime DLL search directory.
 $localLibraries = @(
     Get-ChildItem -LiteralPath $sourceDirectory -Filter "*.lib" -File |
         ForEach-Object { $_.FullName }
 )
 $compilerArguments += $localLibraries
+
+# cppvsdbg requires the LINKER PDB, which is distinct from the compiler PDB named by /Fd.
+$compilerArguments += @(
+    "/link",
+    "/DEBUG",
+    "/INCREMENTAL:NO",
+    "/PDB:$outputPdb"
+)
 
 Push-Location -LiteralPath $sourceDirectory
 try {
