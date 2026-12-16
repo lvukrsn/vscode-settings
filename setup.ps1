@@ -121,7 +121,7 @@ function Install-WinGetPackage {
 Write-Host "=== Universal VS Code environment setup ===" -ForegroundColor Cyan
 
 if (-not [Environment]::Is64BitOperatingSystem) {
-    throw "This setup supports Windows 10/11 x64 only."
+    throw "This setup requires Windows 11 x64 or newer."
 }
 
 $nativeArchitecture = $env:PROCESSOR_ARCHITEW6432
@@ -136,8 +136,10 @@ if ([Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
     throw "This setup supports Windows only."
 }
 
-if ([Environment]::OSVersion.Version.Major -lt 10) {
-    throw "This setup supports Windows 10/11 only."
+$detectedWindowsVersion = [Environment]::OSVersion.Version
+if ($detectedWindowsVersion.Major -lt 10 -or
+    ($detectedWindowsVersion.Major -eq 10 -and $detectedWindowsVersion.Build -lt 22000)) {
+    throw "This setup requires Windows 11 x64 or newer. Detected build: $($detectedWindowsVersion.Build)"
 }
 
 $repoRoot = $PSScriptRoot
