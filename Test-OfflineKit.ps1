@@ -138,19 +138,20 @@ try {
     if ($DeleteTestKit) {
         if (-not $KitPath) { throw '-DeleteTestKit requires -KitPath.' }
         $allowedTempRoots = @(
-            [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') + '\',
-            'C:\Temp\'
+            [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\'),
+            'C:\Temp'
         )
         $kitFull = [IO.Path]::GetFullPath($KitPath).TrimEnd('\')
+        $kitParent = [IO.Path]::GetDirectoryName($kitFull).TrimEnd('\')
         $isAllowedTempPath = $false
         foreach ($root in $allowedTempRoots) {
-            if ($kitFull.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
+            if ([string]::Equals($kitParent, $root, [StringComparison]::OrdinalIgnoreCase)) {
                 $isAllowedTempPath = $true
                 break
             }
         }
         if (-not $isAllowedTempPath -or (Split-Path -Leaf $kitFull) -notlike 'MosPolytech-OfflineKit-Test-*') {
-            throw 'Safety guard: deletion is limited to MosPolytech-OfflineKit-Test-* folders directly under TEMP or C:\Temp.'
+            throw 'Safety guard: deletion is limited to direct MosPolytech-OfflineKit-Test-* child folders of TEMP or C:\Temp.'
         }
     }
     if ($failed -gt 0) { throw ($failed.ToString() + ' check(s) failed.') }
