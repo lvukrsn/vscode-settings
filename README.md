@@ -60,11 +60,11 @@ The public launcher requires no GitHub login, token, or preinstalled Git. It dow
 
 - **If Visual Studio is already installed:** checks the existing instance. If MSVC, the Windows SDK, CMake, or Ninja are missing, it modifies that same Visual Studio installation using the official Visual Studio Installer. It does not uninstall or replace the IDE.
 - **If Visual Studio is not installed:** installs standalone Visual Studio Build Tools with the required C++ components.
-- Installs the pinned clangd release and all extensions in `extensions.txt\).
+- Installs the pinned clangd release and all extensions in `extensions.txt`.
 - Applies the shared VS Code settings, keybindings, and Git Bash as the integrated terminal.
 - Detects a `polytech_lab` project in the standard locations and configures it when found. No project source code is downloaded or modified.
 
-Visual Studio Setup may show its own progress window. Do not close it. If Setup requests a restart, restart Windows and run `%USERPROFILE%\source\repos\vscode-settings\install-all.ps1` again from an elevated PowerShell window. The installer detects already installed components and continues. Logs are saved under `%LOCALAPPDATA%\MosPolytech\InstallLogs`.
+Visual Studio Setup may show its own progress window. Do not close it. If the Git installer requests a restart before the repository has been cloned, restart Windows and repeat the launcher block above. If Visual Studio Setup requests a restart, restart Windows and run `%USERPROFILE%\source\repos\vscode-settings\install-all.ps1` again from an elevated PowerShell window. The installer detects already installed components and continues. Logs are saved under `%LOCALAPPDATA%\MosPolytech\InstallLogs`.
 
 The one-command installer installs VS Code alongside Visual Studio; it does not remove Visual Studio. The IDE can remain installed, while VS Code becomes the configured editor for the shared C++ workflow.
 
