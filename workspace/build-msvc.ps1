@@ -41,16 +41,46 @@ if (-not $vswherePath) {
     throw "vswhere.exe was not found. Install Visual Studio 2022/2026 or Visual Studio Build Tools with the C++ workload."
 }
 
-$detectedPaths = @(
-    & $vswherePath -all -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+$hostOsVersion = [Environment]::OSVersion.Version
+$isWindows10Host = ($hostOsVersion.Major -eq 10 -and $hostOsVersion.Build -lt 22000)
+
+$detectedOutput = @(
+    & $vswherePath -all -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json 2>$null
 )
 
-$visualStudioInstances = foreach ($detectedPath in $detectedPaths) {
-    if ([string]::IsNullOrWhiteSpace($detectedPath)) {
+if ($LASTEXITCODE -eq 0 -and $detectedOutput.Count -gt 0) {
+    try {
+        $detectedInstances = @(($detectedOutput -join [Environment]::NewLine) | ConvertFrom-Json)
+        $detectedInstances = @($detectedInstances | Sort-Object {
+            try { [version]$_.installationVersion } catch { [version]"0.0" }
+        } -Descending)
+    }
+    catch {
+        $detectedInstances = @()
+    }
+}
+else {
+    $detectedInstances = @()
+}
+
+$visualStudioInstances = foreach ($detectedInstance in $detectedInstances) {
+    try {
+        $instanceVersion = [version]$detectedInstance.installationVersion
+    }
+    catch {
         continue
     }
 
-    $candidateRoot = $detectedPath.Trim()
+    # Windows 10 must use the VS 2022 (17.x) toolchain. Windows 11 can use VS 2026 too.
+    if ($isWindows10Host -and $instanceVersion.Major -ne 17) {
+        continue
+    }
+
+    if ([string]::IsNullOrWhiteSpace($detectedInstance.installationPath)) {
+        continue
+    }
+
+    $candidateRoot = ([string]$detectedInstance.installationPath).Trim()
     $candidateVsDevCmd = Join-Path $candidateRoot "Common7\Tools\VsDevCmd.bat"
     $candidateCMake = Join-Path $candidateRoot "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
     $candidateNinja = Join-Path $candidateRoot "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
