@@ -6,7 +6,7 @@ This repository contains one shared Windows configuration for the MosPolytech C+
 
 There are three installation paths:
 
-- **One-command online install (recommended):** run the public GitHub launcher below. It installs Git for Windows and VS Code, then detects and reuses an existing Visual Studio installation. If its C++ toolchain is incomplete, the installer adds MSVC x64/x86, the Windows 11 SDK, CMake, and Ninja to that same Visual Studio instance. If Visual Studio is absent, it installs standalone Visual Studio Build Tools. It then installs clangd, all repository extensions, and the shared settings.
+- **One-command online install (recommended):** run the public GitHub launcher below. It installs Git for Windows and VS Code, then detects a compatible Visual Studio C++ toolchain. On Windows 10 it uses Visual Studio 2022 (17.x) and the Windows 10 SDK 10.0.19041; on Windows 11 it can use Visual Studio 2026 (18.x) and Windows 11 SDK 10.0.26100. If a compatible Visual Studio installation is incomplete, the installer adds the missing C++ components. If no compatible instance exists, it installs standalone Build Tools for the appropriate Windows version. It then installs clangd, all repository extensions, and the shared settings.
 - **Existing toolchain setup:** run `setup.ps1` on a computer that already has Git, VS Code, and a complete Visual Studio C++ toolchain. This path configures VS Code but does not install or modify Visual Studio components.
 - **Offline setup:** prepare a complete OfflineKit once on an internet-connected Windows computer, copy it to an external drive, then run `install.bat` on a Windows 11 x64 computer. The target computer installs from local files and does not need internet access.
 
@@ -27,16 +27,16 @@ The repository never stores project source code, build output, caches, downloade
 
 ## Requirements
 
-- Windows 11 x64 or newer and an internet connection for the online installer.
+- Windows 10 version 1909 (build 18363) or newer, or Windows 11, x64, plus an internet connection for the online installer. Windows 10 uses the Visual Studio 2022 toolchain; Windows 11 uses the current Visual Studio toolchain.
 - Run the one-command online installer from **Windows PowerShell as Administrator**. It does not require Git, VS Code, winget, or Visual Studio to be preinstalled.
 - This repository is public; no GitHub account, personal access token, or repository invitation is needed to download the installer.
-- If Visual Studio is already installed, the installer reuses that instance and adds only the missing C++ components. It does not uninstall or replace the Visual Studio IDE.
-- If Visual Studio is not installed, the installer adds standalone Visual Studio Build Tools with MSVC x64/x86, Windows SDK 10.0.26100, CMake, Ninja, and `VsDevCmd.bat`. The full Visual Studio IDE is not installed in this case.
+- On Windows 10, the installer reuses a complete Visual Studio 2022 (17.x) C++ instance, or adds the missing components to that 2022 instance. If only an older or newer Visual Studio version is present, it installs Visual Studio 2022 Build Tools side-by-side; it does not uninstall or replace the existing IDE. On Windows 11, it reuses a complete installed Visual Studio instance or adds the missing components.
+- If no compatible toolchain is installed, the installer adds standalone Visual Studio Build Tools with MSVC x64/x86, CMake, Ninja, and `VsDevCmd.bat`. On Windows 10 it installs the VS 2022 Build Tools channel with Windows SDK 10.0.19041; on Windows 11 it installs the current VS 2026 Build Tools channel with Windows SDK 10.0.26100. The full Visual Studio IDE is not installed.
 - Visual Studio Setup downloads several gigabytes and needs sufficient free disk space. The offline mode instead requires preparing the full layout in advance.
 
-## One-command online installation on a Windows 11 PC
+## One-command online installation on Windows 10 and Windows 11
 
-This is the recommended path when the target computer has internet access. It does not create or copy an OfflineKit. It also works when Visual Studio is already installed.
+This is the recommended path when the target computer has internet access. It does not create or copy an OfflineKit. It works both on a clean computer and when Visual Studio is already installed. Windows 10 requires build 18363 (version 1909) or newer and uses the Visual Studio 2022 toolchain; Windows 11 uses the current Visual Studio toolchain.
 
 Open **Windows PowerShell as Administrator** and paste this block:
 
@@ -58,8 +58,8 @@ if (-not $?) {
 
 The public launcher requires no GitHub login, token, or preinstalled Git. It downloads the signed Git and VS Code installers, clones this public repository, and then:
 
-- **If Visual Studio is already installed:** checks the existing instance. If MSVC, the Windows SDK, CMake, or Ninja are missing, it modifies that same Visual Studio installation using the official Visual Studio Installer. It does not uninstall or replace the IDE.
-- **If Visual Studio is not installed:** installs standalone Visual Studio Build Tools with the required C++ components.
+- **Windows 10:** reuses or modifies a Visual Studio 2022 (17.x) instance. If there is no VS 2022 instance, it installs VS 2022 Build Tools side-by-side, even if an older or newer Visual Studio IDE is already installed. It uses Windows SDK 10.0.19041.
+- **Windows 11:** reuses a complete installed Visual Studio instance or adds the missing components to it. If no compatible instance exists, it installs current Visual Studio Build Tools and Windows SDK 10.0.26100.
 - Installs the pinned clangd release and all extensions in `extensions.txt`.
 - Applies the shared VS Code settings, keybindings, and Git Bash as the integrated terminal.
 - Detects a `polytech_lab` project in the standard locations and configures it when found. No project source code is downloaded or modified.
@@ -67,6 +67,8 @@ The public launcher requires no GitHub login, token, or preinstalled Git. It dow
 Visual Studio Setup may show its own progress window. Do not close it. If the Git installer requests a restart before the repository has been cloned, restart Windows and repeat the launcher block above. If Visual Studio Setup requests a restart, restart Windows and run `%USERPROFILE%\source\repos\vscode-settings\install-all.ps1` again from an elevated PowerShell window. The installer detects already installed components and continues. Logs are saved under `%LOCALAPPDATA%\MosPolytech\InstallLogs`.
 
 The one-command installer installs VS Code alongside Visual Studio; it does not remove Visual Studio. The IDE can remain installed, while VS Code becomes the configured editor for the shared C++ workflow.
+
+**Windows 10 note:** Windows 10 version 22H2 reached the end of standard support on October 14, 2025. The installer can configure the development environment on supported x64 builds, but this does not restore Windows security updates. Use the applicable Extended Security Updates program or upgrade to Windows 11 when possible. The current offline kit remains Windows 11-only.
 
 ## Offline one-click deployment
 
