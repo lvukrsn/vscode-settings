@@ -573,7 +573,7 @@ function Invoke-MosPolytechProcess {
 
     try {
         if (-not $process.Start()) {
-            throw "Could not start Git: $executablePath"
+            throw "Could not start executable: $executablePath"
         }
 
         # Drain both pipes asynchronously before reading the exit code.
@@ -625,7 +625,10 @@ function Get-LocalRepository {
             throw "Could not read the origin URL of the existing configuration repository. Git exit code: $($remoteResult.ExitCode). $detail"
         }
 
-        $remoteUrl = ([string]$remoteResult.StandardOutput).Trim().TrimEnd("/")
+        $remoteUrl = ([string]$remoteResult.StandardOutput).Trim()
+        if ($remoteUrl.EndsWith("/", [StringComparison]::Ordinal)) {
+            $remoteUrl = $remoteUrl.Substring(0, $remoteUrl.Length - 1)
+        }
         $normalizedRemote = $remoteUrl
         if ($normalizedRemote.EndsWith(".git", [StringComparison]::OrdinalIgnoreCase)) {
             $normalizedRemote = $normalizedRemote.Substring(0, $normalizedRemote.Length - 4)
@@ -826,9 +829,10 @@ try {
         $gitDiagnostic = ([string]$gitVersionResult.StandardError).Trim()
         throw "Git could not be started successfully (exit code $($gitVersionResult.ExitCode)). $gitDiagnostic"
     }
-    $gitVersionLine = ([string]$gitVersionResult.StandardOutput -split "\r?\n" |
+    $gitVersionLines = ([string]$gitVersionResult.StandardOutput) -split "\r?\n"
+    $gitVersionLine = $gitVersionLines |
         Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
-        Select-Object -First 1)
+        Select-Object -First 1
     if ([string]::IsNullOrWhiteSpace($gitVersionLine)) {
         throw "Git returned an empty version string: $script:gitExePath"
     }
