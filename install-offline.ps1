@@ -270,7 +270,7 @@ EnableFSMonitor=Disabled
         )
         & $localLayoutExe @buildToolsArguments
         $buildToolsExitCode = $LASTEXITCODE
-        if ($buildToolsExitCode -notin @(0, 3010)) {
+        if ($buildToolsExitCode -notin @(0, 3010, 1641)) {
             throw "Visual Studio Build Tools installation failed with exit code $buildToolsExitCode."
         }
         if ($buildToolsExitCode -in @(3010, 1641)) {
