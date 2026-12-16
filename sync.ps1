@@ -549,6 +549,10 @@ if ($InstallExtensions) {
     }
 
     $installedExtensionLines = @(& $codeCommandPath --list-extensions --show-versions 2>$null)
+    $listExitCode = $LASTEXITCODE
+    if ($listExitCode -ne 0) {
+        throw "VS Code CLI could not list installed extensions (exit code $listExitCode). Check that VS Code is installed and can start."
+    }
     $installedExtensionVersions = @{}
 
     foreach ($line in $installedExtensionLines) {
@@ -761,6 +765,10 @@ Write-Host "Required extension installation stage completed." -ForegroundColor G
 
 if ($InstallExtensions) {
     $verifiedExtensions = @(& $codeCommandPath --list-extensions --show-versions 2>$null)
+    $verifyListExitCode = $LASTEXITCODE
+    if ($verifyListExitCode -ne 0) {
+        throw "VS Code CLI failed while verifying installed extensions (exit code $verifyListExitCode)."
+    }
     $verifiedMap = @{}
     foreach ($line in $verifiedExtensions) {
         $parts = $line.Trim() -split "@", 2
