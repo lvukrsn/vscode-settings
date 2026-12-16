@@ -266,6 +266,70 @@ Write-Host ""
 Write-Host "Checking the MSVC / Windows SDK / CMake / Ninja toolchain and applying configuration..." -ForegroundColor Cyan
 & $syncScript @syncParameters
 
+if ($syncParameters.ContainsKey("WorkspacePath")) {
+    $configuredWorkspacePath = [string]$syncParameters["WorkspacePath"]
+    $workspaceLaunchPath = Join-Path $configuredWorkspacePath ".vscode\launch.json"
+
+    if (-not (Test-Path -LiteralPath $workspaceLaunchPath -PathType Leaf)) {
+        throw "Workspace setup completed, but the launch configuration is missing: $workspaceLaunchPath"
+    }
+
+    # Create a per-user shortcut that always opens the actual project root,
+    # rather than its parent folder (for example, source\repos).
+    try {
+        $desktopPath = [Environment]::GetFolderPath("DesktopDirectory")
+        if ([string]::IsNullOrWhiteSpace($desktopPath)) {
+            $desktopPath = Join-Path $HOME "Desktop"
+        }
+        if (-not (Test-Path -LiteralPath $desktopPath -PathType Container)) {
+            New-Item -ItemType Directory -Path $desktopPath -Force | Out-Null
+        }
+
+        $codeBinDirectory = Split-Path -Parent $codeCliPath
+        $codeInstallDirectory = Split-Path -Parent $codeBinDirectory
+        $codeExecutablePath = Join-Path $codeInstallDirectory "Code.exe"
+
+        $shortcutTarget = if (Test-Path -LiteralPath $codeExecutablePath -PathType Leaf) {
+            $codeExecutablePath
+        }
+        else {
+            $codeCliPath
+        }
+
+        $shortcutPath = Join-Path $desktopPath "MosPolytech C++ Labs.lnk"
+        $shell = New-Object -ComObject WScript.Shell
+        $shortcut = $shell.CreateShortcut($shortcutPath)
+        $shortcut.TargetPath = $shortcutTarget
+        $shortcut.Arguments = '--new-window "' + $configuredWorkspacePath + '"'
+        $shortcut.WorkingDirectory = $configuredWorkspacePath
+        $shortcut.Description = "Open the MosPolytech C++ labs in the configured VS Code workspace."
+        if (Test-Path -LiteralPath $codeExecutablePath -PathType Leaf) {
+            $shortcut.IconLocation = "$codeExecutablePath,0"
+        }
+        $shortcut.Save()
+
+        Write-Host "Desktop shortcut created: $shortcutPath" -ForegroundColor Green
+    }
+    catch {
+        Write-Warning "Could not create the desktop shortcut: $($_.Exception.Message)"
+    }
+
+    # Open the configured project in its own VS Code window so F5 loads
+    # this project's .vscode\launch.json instead of asking for GDB/Windows
+    # from a parent workspace such as %USERPROFILE%\source\repos.
+    Write-Host ""
+    Write-Host "Opening the configured project workspace in a new VS Code window..." -ForegroundColor Cyan
+    & $codeCliPath --new-window $configuredWorkspacePath
+    $openWorkspaceExitCode = $LASTEXITCODE
+
+    if ($openWorkspaceExitCode -eq 0) {
+        Write-Host "Opened VS Code workspace: $configuredWorkspacePath" -ForegroundColor Green
+        Write-Host "Use the new window titled polytech_lab for F5 debugging." -ForegroundColor Green
+    }
+    else {
+        Write-Warning "VS Code CLI returned exit code $openWorkspaceExitCode. Use the desktop shortcut 'MosPolytech C++ Labs' to open the configured workspace."
+    }
+}
+
 Write-Host ""
 Write-Host "Universal setup completed successfully." -ForegroundColor Green
-Write-Host "Restart VS Code or run 'Developer: Reload Window' to reload the configuration."
