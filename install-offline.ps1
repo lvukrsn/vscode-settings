@@ -125,6 +125,13 @@ function Assert-ValidSignature {
 }
 
 try {
+    $detectedWindowsVersion = [Environment]::OSVersion.Version
+    if (-not [Environment]::Is64BitOperatingSystem -or
+        $detectedWindowsVersion.Major -lt 10 -or
+        ($detectedWindowsVersion.Major -eq 10 -and $detectedWindowsVersion.Build -lt 22000)) {
+        throw "The offline kit requires Windows 11 x64 or newer. Detected build: $($detectedWindowsVersion.Build)"
+    }
+
     Write-Host "=== MosPolytech offline installation ===" -ForegroundColor Cyan
     if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
         throw "offline-manifest.json is missing. Run Prepare-OfflineKit.ps1 on an internet-connected computer first."
