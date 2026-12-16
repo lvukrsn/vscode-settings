@@ -1,6 +1,7 @@
 param(
     [string]$WorkspacePath,
-    [switch]$InstallExtensions
+    [switch]$InstallExtensions,
+    [switch]$PreflightOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -178,6 +179,11 @@ Write-Host "Detected MSVC: $($toolsetDirectory.Name)"
 Write-Host "Detected Windows SDK: $sdkVersion"
 Write-Host "Detected CMake: $cmakePath"
 Write-Host "Detected Ninja: $ninjaPath"
+
+if ($PreflightOnly) {
+    Write-Host "Preflight completed successfully. No changes were made." -ForegroundColor Green
+    return
+}
 
 # Install a pinned official clangd release and verify its publisher-provided SHA-256 digest.
 $clangdVersion = "23.1.0"

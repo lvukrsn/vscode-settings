@@ -139,6 +139,51 @@ if ([Environment]::OSVersion.Version.Major -lt 10) {
     throw "This setup supports Windows 10/11 only."
 }
 
+$repoRoot = $PSScriptRoot
+$syncScript = Join-Path $repoRoot "sync.ps1"
+
+if (-not (Test-Path -LiteralPath $syncScript -PathType Leaf)) {
+    throw "sync.ps1 was not found: $syncScript"
+}
+
+if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
+    $candidatePaths = @(
+        (Join-Path (Split-Path -Parent $repoRoot) "polytech_lab"),
+        (Join-Path $HOME "source\repos\polytech_lab")
+    ) | Select-Object -Unique
+
+    foreach ($candidate in $candidatePaths) {
+        if (Test-Path -LiteralPath (Join-Path $candidate "CMakeLists.txt") -PathType Leaf) {
+            $WorkspacePath = (Resolve-Path -LiteralPath $candidate).Path
+            break
+        }
+    }
+}
+elseif (-not (Test-Path -LiteralPath (Join-Path $WorkspacePath "CMakeLists.txt") -PathType Leaf)) {
+    throw "WorkspacePath must point to a project root containing CMakeLists.txt: $WorkspacePath"
+}
+
+$syncParameters = @{
+    InstallExtensions = $true
+}
+
+if (-not [string]::IsNullOrWhiteSpace($WorkspacePath)) {
+    $syncParameters["WorkspacePath"] = (Resolve-Path -LiteralPath $WorkspacePath).Path
+    Write-Host "Project workspace: $($syncParameters.WorkspacePath)" -ForegroundColor Green
+}
+else {
+    Write-Warning "polytech_lab was not found. VS Code user settings and extensions will be configured; workspace-specific files and compilation databases will be skipped."
+}
+$preflightParameters = @{}
+if ($syncParameters.ContainsKey("WorkspacePath")) {
+    $preflightParameters["WorkspacePath"] = $syncParameters["WorkspacePath"]
+}
+$preflightParameters["PreflightOnly"] = $true
+
+Write-Host ""
+Write-Host "Running read-only toolchain and configuration preflight..." -ForegroundColor Cyan
+& $syncScript @preflightParameters
+
 $codeCliPath = Get-VSCodeCliPath
 $gitBashPath = Get-GitBashPath
 
@@ -188,41 +233,7 @@ if (-not $gitBashPath) {
 Write-Host "VS Code CLI: $codeCliPath" -ForegroundColor Green
 Write-Host "Git Bash:    $gitBashPath" -ForegroundColor Green
 
-$repoRoot = $PSScriptRoot
-$syncScript = Join-Path $repoRoot "sync.ps1"
 
-if (-not (Test-Path -LiteralPath $syncScript -PathType Leaf)) {
-    throw "sync.ps1 was not found: $syncScript"
-}
-
-if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
-    $candidatePaths = @(
-        (Join-Path (Split-Path -Parent $repoRoot) "polytech_lab"),
-        (Join-Path $HOME "source\repos\polytech_lab")
-    ) | Select-Object -Unique
-
-    foreach ($candidate in $candidatePaths) {
-        if (Test-Path -LiteralPath (Join-Path $candidate "CMakeLists.txt") -PathType Leaf) {
-            $WorkspacePath = (Resolve-Path -LiteralPath $candidate).Path
-            break
-        }
-    }
-}
-elseif (-not (Test-Path -LiteralPath (Join-Path $WorkspacePath "CMakeLists.txt") -PathType Leaf)) {
-    throw "WorkspacePath must point to a project root containing CMakeLists.txt: $WorkspacePath"
-}
-
-$syncParameters = @{
-    InstallExtensions = $true
-}
-
-if (-not [string]::IsNullOrWhiteSpace($WorkspacePath)) {
-    $syncParameters["WorkspacePath"] = (Resolve-Path -LiteralPath $WorkspacePath).Path
-    Write-Host "Project workspace: $($syncParameters.WorkspacePath)" -ForegroundColor Green
-}
-else {
-    Write-Warning "polytech_lab was not found. VS Code user settings and extensions will be configured; workspace-specific files and compilation databases will be skipped."
-}
 
 Write-Host ""
 Write-Host "Checking the MSVC / Windows SDK / CMake / Ninja toolchain and applying configuration..." -ForegroundColor Cyan
