@@ -99,7 +99,7 @@ If `polytech_lab` is located at `$HOME\source\repos\polytech_lab` or beside `vsc
 
 ### Install missing C++ components
 
-If setup reports missing components, open **Visual Studio Installer → Modify → Build Tools** and select the C++ build tools workload, MSVC x64/x86 build tools, the Windows 11 SDK, and **C++ CMake tools for Windows**. Run `setup.ps1` again after installation.
+For **online setup**, if Build Tools components are missing, open **Visual Studio Installer → Modify → Build Tools** and select the C++ build tools workload, MSVC x64/x86 build tools, the Windows 11 SDK, and **C++ CMake tools for Windows**. Run `setup.ps1` again after installation. For **offline setup**, these components are installed automatically from the prepared local layout.
 
 ## C++ language tooling
 
