@@ -9,12 +9,14 @@
             "args": [],
             "stopAtEntry": false,
             "cwd": "${workspaceFolder}/build/bin/${relativeFileDirname}",
-            "environment": [{
-                "name": "PATH",
-                "value": "${env:PATH};${workspaceFolder}/build/bin/${relativeFileDirname};${workspaceFolder}/build/lib"
-            }],
-            "externalConsole": true,
-            "preLaunchTask": "CMake: Build all"
+            "environment": [
+                {
+                    "name": "PATH",
+                    "value": "${env:PATH};${workspaceFolder}/build/bin/${relativeFileDirname};${workspaceFolder}/build/lib"
+                }
+            ],
+            "preLaunchTask": "CMake: Build all",
+            "console": "externalTerminal"
         },
         {
             "name": "Run SeaBattle Server",
@@ -24,12 +26,14 @@
             "args": [],
             "stopAtEntry": false,
             "cwd": "${workspaceFolder}/lab10_sea_battle",
-            "environment": [{
-                "name": "PATH",
-                "value": "${env:PATH};${workspaceFolder}/lab10_sea_battle/build"
-            }],
-            "externalConsole": true,
-            "preLaunchTask": "SeaBattle: Build Server"
+            "environment": [
+                {
+                    "name": "PATH",
+                    "value": "${env:PATH};${workspaceFolder}/lab10_sea_battle/build"
+                }
+            ],
+            "preLaunchTask": "SeaBattle: Build Server",
+            "console": "externalTerminal"
         }
     ]
 }
