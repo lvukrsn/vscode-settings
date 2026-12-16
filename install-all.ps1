@@ -604,9 +604,15 @@ function Get-LocalRepository {
 function Assert-RepositoryPowerShellSyntax {
     param([Parameter(Mandatory = $true)][string]$RepositoryRoot)
 
+    # Parse every PowerShell entry point in the repository before installing
+    # large external components, including the offline preparation/validation path.
     $scriptsToValidate = @(
+        "install-all.ps1",
         "setup.ps1",
         "sync.ps1",
+        "Prepare-OfflineKit.ps1",
+        "Test-OfflineKit.ps1",
+        "install-offline.ps1",
         "workspace\build-msvc.ps1"
     )
 
