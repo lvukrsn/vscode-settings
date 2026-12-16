@@ -176,8 +176,24 @@ $consoleBootstrapSource = @'
 namespace {
 struct MosPolytechConsoleCodePageBootstrap {
     MosPolytechConsoleCodePageBootstrap() noexcept {
-        ::SetConsoleCP(CP_UTF8);
-        ::SetConsoleOutputCP(CP_UTF8);
+        HANDLE output = ::GetStdHandle(STD_OUTPUT_HANDLE);
+
+        // A raster console font ignores SetConsoleOutputCP for extended
+        // characters. Force a Unicode TrueType font with Cyrillic glyphs.
+        if (output != INVALID_HANDLE_VALUE && output != nullptr) {
+            CONSOLE_FONT_INFOEX fontInfo{};
+            fontInfo.cbSize = sizeof(fontInfo);
+
+            if (::GetCurrentConsoleFontEx(output, FALSE, &fontInfo)) {
+                fontInfo.FontFamily = 0x04; // TMPF_TRUETYPE
+                fontInfo.FontWeight = FW_NORMAL;
+                ::lstrcpynW(fontInfo.FaceName, L"Consolas", LF_FACESIZE);
+                (void)::SetCurrentConsoleFontEx(output, FALSE, &fontInfo);
+            }
+        }
+
+        (void)::SetConsoleCP(CP_UTF8);
+        (void)::SetConsoleOutputCP(CP_UTF8);
         (void)std::setlocale(LC_CTYPE, ".UTF8");
     }
 };
