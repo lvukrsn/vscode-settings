@@ -44,13 +44,34 @@ if (-not $vswherePath) {
 $hostOsVersion = [Environment]::OSVersion.Version
 $isWindows10Host = ($hostOsVersion.Major -eq 10 -and $hostOsVersion.Build -lt 22000)
 
-$detectedOutput = @(
-    & $vswherePath -all -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json 2>$null
-)
+$vswhereStartInfo = New-Object System.Diagnostics.ProcessStartInfo
+$vswhereStartInfo.FileName = $vswherePath
+$vswhereStartInfo.Arguments = '-all -products "*" -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json'
+$vswhereStartInfo.UseShellExecute = $false
+$vswhereStartInfo.RedirectStandardOutput = $true
+$vswhereStartInfo.RedirectStandardError = $true
+$vswhereStartInfo.CreateNoWindow = $true
+$vswhereProcess = New-Object System.Diagnostics.Process
+$vswhereProcess.StartInfo = $vswhereStartInfo
 
-if ($LASTEXITCODE -eq 0 -and $detectedOutput.Count -gt 0) {
+try {
+    if (-not $vswhereProcess.Start()) {
+        throw "Could not start vswhere.exe: $vswherePath"
+    }
+    $vswhereStdoutTask = $vswhereProcess.StandardOutput.ReadToEndAsync()
+    $vswhereStderrTask = $vswhereProcess.StandardError.ReadToEndAsync()
+    $vswhereProcess.WaitForExit()
+    $vswhereExitCode = $vswhereProcess.ExitCode
+    $detectedOutput = $vswhereStdoutTask.Result
+    $vswhereErrorOutput = $vswhereStderrTask.Result
+}
+finally {
+    $vswhereProcess.Dispose()
+}
+
+if ($vswhereExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($detectedOutput)) {
     try {
-        $detectedInstances = @(($detectedOutput -join [Environment]::NewLine) | ConvertFrom-Json)
+        $detectedInstances = @(([string]$detectedOutput) | ConvertFrom-Json)
         $detectedInstances = @($detectedInstances | Sort-Object {
             try { [version]$_.installationVersion } catch { [version]"0.0" }
         } -Descending)
