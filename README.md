@@ -1,58 +1,78 @@
-# Portable VS Code + MSVC + clangd setup
+# Universal VS Code + MSVC + clangd setup
 
-This private repository keeps one reproducible VS Code and C++ build environment for the main PC, laptop, and new Windows devices.
+This repository contains one shared Windows configuration for the MosPolytech C++ labs. There are no per-device profiles: the same `setup.ps1` entry point detects the local environment and applies the same configuration on every supported computer.
 
-The default C++ language server is **clangd 23.1.0**. Microsoft C/C++ remains installed for the native Windows debugger (`cppvsdbg`), but its IntelliSense engine and diagnostics are disabled in this workspace so it does not compete with clangd.
+## What `setup.ps1` does
 
-## What setup configures
+1. Detects Visual Studio Code and Git Bash. If either is missing, it installs it through Windows Package Manager (`winget`):
+   - `Microsoft.VisualStudioCode`
+   - `Git.Git`
+2. Checks for the existing Visual Studio Build Tools C++ toolchain. It does **not** install or modify Build Tools, MSVC, Windows SDK, CMake, or Ninja.
+3. Reports all missing C++ components together and stops before applying the VS Code configuration if the toolchain is incomplete.
+4. Downloads the official Windows x64 clangd 23.1.0 archive, verifies its SHA-256 digest, and installs it under `%LOCALAPPDATA%\Programs\clangd\23.1.0\`.
+5. Applies the shared user settings and keybindings. Git Bash is configured as the default integrated terminal; PowerShell and Command Prompt remain available.
+6. Installs the extensions listed in `extensions.txt`. clangd extension 0.6.0 and Microsoft C/C++ 1.35.6 are pinned and their installed versions are checked.
+7. If `polytech_lab` is found, backs up its current `.vscode` configuration, applies the shared workspace files, and prepares C++20 and SeaBattle C++17 compilation databases. It configures CMake but does not compile programs.
+8. If `polytech_lab` is not present, it skips only the workspace-specific steps. VS Code user settings and extensions can still be configured.
 
-- Shared VS Code preferences and keybindings from `user/`, plus optional UI differences from `machines/`. Git Bash is the default integrated terminal for every device profile; its path is detected dynamically from Git for Windows. PowerShell and Command Prompt remain available as alternatives.
-- Visual Studio Build Tools, MSVC, CMake, Ninja, and Windows SDK detection. No machine-specific user names, drive letters, or Visual Studio paths are committed.
-- Official Windows x64 clangd 23.1.0 archive download, SHA-256 verification, and installation under `%LOCALAPPDATA%\Programs\clangd\23.1.0\`.
-- Pinned clangd VS Code extension 0.6.0 installed from a locally downloaded and validated VSIX. The installer uses `curl.exe` rather than relying on VS Code's Marketplace TLS implementation. Microsoft C/C++ 1.35.6 is also installed from a validated VSIX for Windows debugging.
-- Dynamic clangd settings: detected clangd executable and the detected MSVC `cl.exe` query driver. Background indexing is enabled.
-- A root CMake compilation database for the C++20 labs and a nested C++17 compilation database for `lab10_sea_battle`. Setup configures both CMake projects but does not compile programs. clangd automatically uses the nearest `build/compile_commands.json`.
-- A universal MSVC build launcher that resets stale Visual Studio environment variables, creates an explicit x64 library search path, and preserves build directories from a different toolchain by moving them to `%LOCALAPPDATA%\polytech_lab-build-backups\`.
-- VS Code tasks for root labs, the SeaBattle server, and SeaBattle tests. CMake automatic configure-on-open/edit is disabled; the shared launcher owns configuration.
+Existing VS Code `settings.json`, `keybindings.json`, and workspace `.vscode` files are backed up under `%USERPROFILE%\VSCode-Settings-Backups\<timestamp>` before replacement. The shared user settings and keybindings are authoritative, so add personal preferences to this repository if they should be reproduced on every device.
 
-The repository contains settings and scripts only. It never stores project source code, build output, caches, downloaded toolchain binaries, passwords, authentication tokens, VS Code global storage, or session databases.
+The repository never stores project source code, build output, caches, downloaded toolchain binaries, passwords, authentication tokens, VS Code global storage, or session databases. Sign in to GitHub and Copilot separately on each computer.
 
 ## Requirements
 
 - Windows 10/11 x64.
-- Visual Studio Code and Git for Windows (Git Bash is the default integrated terminal; PowerShell and Command Prompt remain available).
-- Visual Studio Build Tools with the C++ workload, MSVC x64/x86 build tools, Windows SDK, and C++ CMake tools component. The full Visual Studio IDE is not required.
-- `curl.exe` for the pinned clangd and C++ extension downloads.
-- MSVC x64 debug libraries (including `msvcrtd.lib`) for `cppvsdbg`.
+- `winget` is needed only when VS Code or Git for Windows is missing. It is provided by Microsoft's **App Installer**.
+- Visual Studio Build Tools with:
+  - MSVC x64/x86 build tools and the x64 debug runtime library (`msvcrtd.lib`);
+  - a Windows 10/11 SDK;
+  - `VsDevCmd.bat`;
+  - the **C++ CMake tools for Windows** component (CMake and Ninja).
+- Internet access for the initial clangd and extension downloads.
+
+The full Visual Studio IDE is not required. The Build Tools components must be installed manually in Visual Studio Installer. The setup script only detects and validates them.
 
 ## First-time setup
 
-Clone the public project repository and your private settings repository into the same parent folder (default: `%USERPROFILE%\source\repos`):
+### Get this repository
+
+The repository is private. The GitHub account used on the computer must have read access.
+
+If Git is already installed:
 
 ```powershell
 New-Item -ItemType Directory -Force "$HOME\source\repos" | Out-Null
 Set-Location "$HOME\source\repos"
-git clone https://github.com/lvukrsn/polytech_lab.git
 git clone https://github.com/lvukrsn/vscode-settings.git
 ```
 
-Then run:
+If Git is not installed yet, open this repository in a browser while signed in to GitHub, choose **Code → Download ZIP**, extract the archive, and open PowerShell in the extracted `vscode-settings` folder. The setup script will install Git for Windows.
+
+### Run the setup
 
 ```powershell
 Set-Location "$HOME\source\repos\vscode-settings"
-.\setup.ps1 -Profile portable -InstallExtensions
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\setup.ps1"
 ```
 
-The script detects `polytech_lab` beside the settings repo or at `$HOME\source\repos\polytech_lab`. It backs up existing user/workspace settings before applying the profile, installs the C++ tooling, and prepares both compilation databases without building the programs.
+If you extracted a ZIP, run the second command from the extracted folder instead. When Git for Windows is installed, its installer may request UAC administrator approval.
 
-For device-specific UI preferences, use `-Profile main-pc` or `-Profile laptop`. If the project is elsewhere, pass `-WorkspacePath "D:\Projects\polytech_lab"`.
+If `polytech_lab` is located at `$HOME\source\repos\polytech_lab` or beside `vscode-settings`, the script detects it automatically. Otherwise, it skips workspace configuration. You can later rerun setup and pass a project path explicitly:
+
+```powershell
+.\setup.ps1 -WorkspacePath "D:\Projects\polytech_lab"
+```
+
+### Install missing C++ components
+
+If setup reports missing components, open **Visual Studio Installer → Modify → Build Tools** and select the C++ build tools workload, MSVC x64/x86 build tools, a Windows 10/11 SDK, and **C++ CMake tools for Windows**. Run `setup.ps1` again after installation.
 
 ## C++ language tooling
 
-- **clangd 23.1.0** provides completion, signature help, navigation, live diagnostics, background indexing, and local Quick Fix actions. These language features run locally after installation and do not need an internet connection.
-- The root CMake project uses C++20. The independent `lab10_sea_battle` project uses C++17. Both compilation databases are generated from their actual CMake configurations and are ignored by Git.
-- **Microsoft C/C++** remains installed for Windows debugging. Its language engine is disabled in this workspace; clangd is the sole C++ language server.
-- GitHub sign-in, Settings Sync authentication, and Copilot/AI sessions are intentionally device-local. Sign in separately on each device. Never copy or commit `globalStorage`, `Local State`, credential stores, session databases, or tokens.
+- **clangd 23.1.0** provides completion, signature help, navigation, live diagnostics, background indexing, and Quick Fix actions.
+- The root CMake project uses C++20. The independent `lab10_sea_battle` project uses C++17. clangd uses the nearest `build/compile_commands.json`.
+- **Microsoft C/C++** remains installed for the native Windows debugger (`cppvsdbg`). Its IntelliSense engine and diagnostics are disabled in this workspace so clangd is the only C++ language server.
+- CMake automatic configure-on-open/edit is disabled. The shared build launcher owns configuration and preserves a build directory if its toolchain marker does not match.
 
 ## Build and run
 
@@ -63,15 +83,13 @@ Open the `polytech_lab` folder in VS Code.
 - `SeaBattle: Build Server` builds the SeaBattle server.
 - `SeaBattle: Build Tests` builds the SeaBattle tests.
 
-The current SeaBattle client source has a known unclosed namespace; the server and core tests can be built independently until that source issue is fixed.
-
 ## Updating
 
+When using a Git clone:
+
 ```powershell
-git -C "$HOME\source\repos\polytech_lab" pull
 git -C "$HOME\source\repos\vscode-settings" pull
-Set-Location "$HOME\source\repos\vscode-settings"
-.\setup.ps1 -Profile portable -InstallExtensions
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HOME\source\repos\vscode-settings\setup.ps1"
 ```
 
-Run the same setup command again after a configuration update. Existing settings are backed up under `%USERPROFILE%\VSCode-Settings-Backups`.
+Run the same setup command after changing computers or updating this repository. Existing VS Code settings are backed up on every run.
