@@ -688,7 +688,6 @@ if ($InstallExtensions) {
                 if ($extensionId -eq "ms-vscode.cpptools") {
                     $installedExtensionsRoot = Join-Path $HOME ".vscode\extensions"
                     $installedExtensionsRegistry = Join-Path $installedExtensionsRoot "extensions.json"
-                    $expectedCppToolsMarker = $null
                     $extensionIsCurrent = $false
 
                     # VS Code records its installed target platform in extensions.json.
@@ -714,15 +713,12 @@ if ($InstallExtensions) {
 
                             if (-not [string]::IsNullOrWhiteSpace($registeredCppToolsDirectory)) {
                                 $registeredCppToolsPackagePath = Join-Path $registeredCppToolsDirectory "package.json"
-                                $expectedCppToolsMarker = Join-Path $registeredCppToolsDirectory ".mospolytech-win32-x64-verified"
-
                                 if (Test-Path -LiteralPath $registeredCppToolsPackagePath -PathType Leaf) {
                                     $installedCppToolsPackage = Get-Content -LiteralPath $registeredCppToolsPackagePath -Raw | ConvertFrom-Json
                                     $extensionIsCurrent = (
                                         $installedCppToolsPackage.publisher -eq "ms-vscode" -and
                                         $installedCppToolsPackage.name -eq "cpptools" -and
-                                        $installedCppToolsPackage.version -eq $extensionVersion -and
-                                        (Test-Path -LiteralPath $expectedCppToolsMarker -PathType Leaf)
+                                        $installedCppToolsPackage.version -eq $extensionVersion
                                     )
                                 }
                             }
@@ -928,7 +924,6 @@ if ($InstallExtensions) {
                 }
 
                 Write-Host "Verified installed Microsoft C/C++ target platform: $installedTargetPlatform"
-                Set-Content -LiteralPath (Join-Path $installedCppToolsTarget ".mospolytech-win32-x64-verified") -Value "ms-vscode.cpptools@$extensionVersion $installedTargetPlatform" -Encoding ASCII
             }
         }
         finally {
