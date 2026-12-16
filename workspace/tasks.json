@@ -5,12 +5,8 @@
             "label": "CMake: Build all",
             "type": "process",
             "command": "${workspaceFolder}\\build-msvc.bat",
-            "args": [
-                "all"
-            ],
-            "options": {
-                "cwd": "${workspaceFolder}"
-            },
+            "args": ["all"],
+            "options": {"cwd": "${workspaceFolder}"},
             "problemMatcher": [],
             "presentation": {
                 "reveal": "always",
@@ -21,9 +17,40 @@
                 "showReuseMessage": false,
                 "close": true
             },
-            "group": {
-                "kind": "build",
-                "isDefault": true
+            "group": {"kind": "build", "isDefault": true}
+        },
+        {
+            "label": "SeaBattle: Build Server",
+            "type": "process",
+            "command": "${workspaceFolder}\\build-msvc.bat",
+            "args": ["-SeaBattle", "-Target", "SeaBattleServer"],
+            "options": {"cwd": "${workspaceFolder}"},
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "focus": false,
+                "echo": false,
+                "panel": "dedicated",
+                "clear": true,
+                "showReuseMessage": false,
+                "close": true
+            }
+        },
+        {
+            "label": "SeaBattle: Build Tests",
+            "type": "process",
+            "command": "${workspaceFolder}\\build-msvc.bat",
+            "args": ["-SeaBattle", "-Target", "SeaBattleTests"],
+            "options": {"cwd": "${workspaceFolder}"},
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "focus": false,
+                "echo": false,
+                "panel": "dedicated",
+                "clear": true,
+                "showReuseMessage": false,
+                "close": true
             }
         }
     ]

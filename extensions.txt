@@ -1,8 +1,16 @@
-ms-vscode.cmake-tools
-ms-vscode.cpp-devtools
+# Primary C++ language server
+llvm-vs-code-extensions.vscode-clangd
+
+# Microsoft C/C++ is retained for cppvsdbg; its IntelliSense engine is disabled in this workspace
 ms-vscode.cpptools
 ms-vscode.cpptools-extension-pack
 ms-vscode.cpptools-themes
+
+# CMake integration
+ms-vscode.cmake-tools
+ms-vscode.cpp-devtools
+
+# Themes
 liviuschera.noctis
 mvllow.rose-pine
 dracula-theme.theme-dracula

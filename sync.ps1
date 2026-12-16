@@ -82,6 +82,78 @@ if (-not (Test-Path -LiteralPath $compilerPath -PathType Leaf)) {
     throw "MSVC compiler was not found: $compilerPath"
 }
 
+# Install a pinned official clangd release and verify its publisher-provided SHA-256 digest.
+$clangdVersion = "23.1.0"
+$clangdArchiveUrl = "https://github.com/clangd/clangd/releases/download/$clangdVersion/clangd-windows-$clangdVersion.zip"
+$clangdArchiveSha256 = "23412a240756a162e7b98a282f36aa2a23a88db5ce16a0cbc4fef7253768c810"
+$clangdInstallRoot = Join-Path $env:LOCALAPPDATA "Programs\clangd\$clangdVersion"
+$clangdExe = Join-Path $clangdInstallRoot "bin\clangd.exe"
+$clangdIsValid = $false
+
+if (Test-Path -LiteralPath $clangdExe -PathType Leaf) {
+    $installedClangdVersion = (& $clangdExe --version 2>&1 | Select-Object -First 1)
+    $clangdIsValid = ($installedClangdVersion -match "clangd version $([regex]::Escape($clangdVersion))(\s|$)")
+}
+
+if (-not $clangdIsValid) {
+    $curlCommand = Get-Command "curl.exe" -ErrorAction SilentlyContinue
+    if (-not $curlCommand) {
+        throw "curl.exe was not found. It is required to download the pinned clangd release."
+    }
+
+    $temporaryRoot = Join-Path $env:TEMP ("vscode-settings-clangd-" + [guid]::NewGuid().ToString("N"))
+    $archivePath = Join-Path $temporaryRoot "clangd-windows-$clangdVersion.zip"
+    $extractPath = Join-Path $temporaryRoot "extracted"
+    New-Item -ItemType Directory -Path $temporaryRoot -Force | Out-Null
+
+    try {
+        Write-Host "Downloading official clangd $clangdVersion..."
+        & $curlCommand.Source -fL --retry 2 --connect-timeout 20 --max-time 900 -o $archivePath $clangdArchiveUrl
+        if ($LASTEXITCODE -ne 0) {
+            throw "clangd download failed with curl exit code $LASTEXITCODE."
+        }
+
+        $actualSha256 = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
+        if (-not [string]::Equals($actualSha256, $clangdArchiveSha256, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "clangd archive SHA-256 mismatch. Expected $clangdArchiveSha256, received $actualSha256."
+        }
+
+        Expand-Archive -LiteralPath $archivePath -DestinationPath $extractPath -Force
+        $sourceExecutable = Get-ChildItem -LiteralPath $extractPath -Filter "clangd.exe" -File -Recurse |
+            Select-Object -First 1
+
+        if (-not $sourceExecutable) {
+            throw "The verified clangd archive did not contain clangd.exe."
+        }
+
+        $sourceRoot = Split-Path -Parent (Split-Path -Parent $sourceExecutable.FullName)
+
+        if (Test-Path -LiteralPath $clangdInstallRoot) {
+            $backupPath = "$clangdInstallRoot.incomplete-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+            Move-Item -LiteralPath $clangdInstallRoot -Destination $backupPath
+        }
+
+        New-Item -ItemType Directory -Path $clangdInstallRoot -Force | Out-Null
+        Copy-Item -Path (Join-Path $sourceRoot "*") -Destination $clangdInstallRoot -Recurse -Force
+    }
+    finally {
+        if (Test-Path -LiteralPath $temporaryRoot) {
+            Remove-Item -LiteralPath $temporaryRoot -Recurse -Force
+        }
+    }
+}
+
+if (-not (Test-Path -LiteralPath $clangdExe -PathType Leaf)) {
+    throw "clangd installation is incomplete: $clangdExe"
+}
+
+$clangdVersionOutput = (& $clangdExe --version 2>&1 | Select-Object -First 1)
+if ($clangdVersionOutput -notmatch "clangd version $([regex]::Escape($clangdVersion))(\s|$)") {
+    throw "Unexpected clangd binary version: $clangdVersionOutput"
+}
+
+Write-Host "Detected clangd: $clangdVersionOutput"
+
 $msvcLibraryPath = Join-Path $toolsetDirectory.FullName "lib\x64"
 if (-not (Test-Path -LiteralPath (Join-Path $msvcLibraryPath "msvcrtd.lib") -PathType Leaf)) {
     throw "MSVC x64 debug libraries are missing. Modify Build Tools and install the MSVC x64/x86 build tools component."
@@ -171,6 +243,11 @@ if ($Profile -eq "laptop") {
 $mergedSettings["cmake.cmakePath"] = $cmakePath
 $mergedSettings["cmake.ninjaPath"] = $ninjaPath
 $mergedSettings["C_Cpp.default.compilerPath"] = $compilerPath
+$mergedSettings["clangd.path"] = $clangdExe
+$mergedSettings["clangd.arguments"] = @(
+    "--background-index",
+    "--query-driver=$compilerPath"
+)
 
 # Validate generated settings before touching the current VS Code profile.
 $settingsJson = $mergedSettings | ConvertTo-Json -Depth 20
@@ -235,29 +312,201 @@ if ($WorkspacePath) {
     $buildPowerShellTarget = Join-Path $vscodeTarget "build-msvc.ps1"
     Copy-Item -LiteralPath $buildPowerShellSource -Destination $buildPowerShellTarget -Force
 
+    # Prepare the root C++20 and nested SeaBattle C++17 compilation databases.
+    # This configures CMake only; it does not compile or link programs.
+    $windowsPowerShell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    if (-not (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
+        $windowsPowerShellCommand = Get-Command "powershell.exe" -ErrorAction SilentlyContinue
+        if ($windowsPowerShellCommand) {
+            $windowsPowerShell = $windowsPowerShellCommand.Source
+        }
+    }
+    if (-not (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
+        throw "Windows PowerShell was not found; cannot prepare CMake compilation databases."
+    }
+
+    Write-Host "Preparing root CMake compilation database..."
+    & $windowsPowerShell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $buildPowerShellTarget -ConfigureOnly
+    if ($LASTEXITCODE -ne 0) {
+        throw "Root CMake configuration failed with exit code $LASTEXITCODE."
+    }
+
+    $seaBattleProject = Join-Path $WorkspacePath "lab10_sea_battle"
+    if (Test-Path -LiteralPath (Join-Path $seaBattleProject "CMakeLists.txt") -PathType Leaf) {
+        Write-Host "Preparing SeaBattle C++17 compilation database..."
+        & $windowsPowerShell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $buildPowerShellTarget -ConfigureOnly -SeaBattle
+        if ($LASTEXITCODE -ne 0) {
+            throw "SeaBattle CMake configuration failed with exit code $LASTEXITCODE."
+        }
+    }
+
     Write-Host "Applied workspace configuration to: $vscodeTarget"
     Write-Host "Applied universal Build Tools launcher to: $buildScriptTarget"
     Write-Host "Applied PowerShell build orchestrator to: $buildPowerShellTarget"
 }
 
 if ($InstallExtensions) {
+    # Find VS Code's CLI even when its bin directory is not on PATH.
+    $codeCommandPath = $null
     $codeCommand = Get-Command "code" -ErrorAction SilentlyContinue
-
-    if (-not $codeCommand) {
-        Write-Warning "The 'code' command was not found in PATH. Skipping extension installation."
+    if ($codeCommand -and $codeCommand.Source) {
+        $codeCommandPath = $codeCommand.Source
     }
-    else {
-        Get-Content -LiteralPath $extensionsFile |
-            ForEach-Object { $_.Trim() } |
-            Where-Object { $_ -and -not $_.StartsWith("#") } |
-            ForEach-Object {
-                Write-Host "Installing extension: $_"
-                & $codeCommand.Source --install-extension $_ --force
 
-                if ($LASTEXITCODE -ne 0) {
-                    Write-Warning "Extension installation returned exit code $LASTEXITCODE for $_"
+    if (-not $codeCommandPath) {
+        $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+        $codeCandidates = @(
+            (Join-Path $env:LOCALAPPDATA "Programs\Microsoft VS Code\bin\code.cmd"),
+            (Join-Path $env:ProgramFiles "Microsoft VS Code\bin\code.cmd"),
+            (Join-Path $programFilesX86 "Microsoft VS Code\bin\code.cmd")
+        )
+
+        foreach ($candidate in $codeCandidates) {
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                $codeCommandPath = $candidate
+                break
+            }
+        }
+    }
+
+    if (-not $codeCommandPath) {
+        throw "VS Code CLI was not found. Add 'code' to PATH or install VS Code before installing extensions."
+    }
+
+    $installedExtensionLines = @(& $codeCommandPath --list-extensions --show-versions 2>$null)
+    $installedExtensionIds = @(
+        $installedExtensionLines |
+            ForEach-Object { ($_ -split "@")[0].Trim().ToLowerInvariant() }
+    )
+
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+    foreach ($extensionId in (Get-Content -LiteralPath $extensionsFile | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith("#") })) {
+        if ($installedExtensionIds -contains $extensionId.ToLowerInvariant()) {
+            Write-Host "Extension already installed: $extensionId"
+            continue
+        }
+
+        # Pin the two essential C++ extensions and install from a validated local VSIX.
+        if ($extensionId -eq "llvm-vs-code-extensions.vscode-clangd") {
+            $extensionPublisher = "llvm-vs-code-extensions"
+            $extensionName = "vscode-clangd"
+            $extensionVersion = "0.6.0"
+        }
+        elseif ($extensionId -eq "ms-vscode.cpptools") {
+            # Keep the native Windows debugger available even though clangd is the language server.
+            $extensionPublisher = "ms-vscode"
+            $extensionName = "cpptools"
+            $extensionVersion = "1.35.6"
+        }
+        else {
+            Write-Host "Installing extension: $extensionId"
+            & $codeCommandPath --install-extension $extensionId
+            if ($LASTEXITCODE -eq 0) {
+                $installedExtensionIds += $extensionId.ToLowerInvariant()
+            }
+            else {
+                Write-Warning "Marketplace installation failed for $extensionId (exit code $LASTEXITCODE). Re-run setup when the connection is available."
+            }
+            continue
+        }
+
+        $extensionUrl = "https://marketplace.visualstudio.com/_apis/public/gallery/publishers/$extensionPublisher/vsextensions/$extensionName/$extensionVersion/vspackage"
+        $curlCommand = Get-Command "curl.exe" -ErrorAction SilentlyContinue
+        if (-not $curlCommand) {
+            throw "curl.exe was not found; cannot download the pinned VS Code extension $extensionId."
+        }
+
+        $temporaryRoot = Join-Path $env:TEMP ("vscode-settings-vsix-" + [guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Path $temporaryRoot -Force | Out-Null
+        $downloadPath = Join-Path $temporaryRoot "extension.download"
+        $vsixPath = Join-Path $temporaryRoot "extension.vsix"
+        $unpackedPath = Join-Path $temporaryRoot "extension-unpacked.vsix"
+
+        try {
+            Write-Host "Downloading $extensionId@$extensionVersion..."
+            & $curlCommand.Source -fL --compressed --retry 2 --connect-timeout 20 --max-time 1800 -o $downloadPath $extensionUrl
+            if ($LASTEXITCODE -ne 0) {
+                throw "Download failed for $extensionId (curl exit code $LASTEXITCODE)."
+            }
+
+            $stream = [System.IO.File]::OpenRead($downloadPath)
+            try {
+                $signature = New-Object byte[] 2
+                [void]$stream.Read($signature, 0, 2)
+            }
+            finally {
+                $stream.Dispose()
+            }
+
+            if ($signature[0] -eq 0x1F -and $signature[1] -eq 0x8B) {
+                $inputStream = [System.IO.File]::OpenRead($downloadPath)
+                $outputStream = [System.IO.File]::Create($unpackedPath)
+                try {
+                    $gzip = New-Object System.IO.Compression.GZipStream(
+                        $inputStream,
+                        [System.IO.Compression.CompressionMode]::Decompress
+                    )
+                    try {
+                        $gzip.CopyTo($outputStream)
+                    }
+                    finally {
+                        $gzip.Dispose()
+                    }
+                }
+                finally {
+                    $outputStream.Dispose()
+                    $inputStream.Dispose()
+                }
+                $vsixPath = $unpackedPath
+            }
+            else {
+                Copy-Item -LiteralPath $downloadPath -Destination $vsixPath -Force
+            }
+
+            $archive = [System.IO.Compression.ZipFile]::OpenRead($vsixPath)
+            try {
+                $packageEntry = $archive.GetEntry("extension/package.json")
+                $manifestEntry = $archive.GetEntry("extension.vsixmanifest")
+                $contentTypesEntry = $archive.GetEntry("[Content_Types].xml")
+                if (-not $packageEntry -or -not $manifestEntry -or -not $contentTypesEntry) {
+                    throw "Downloaded VSIX for $extensionId is missing required package files."
+                }
+
+                $reader = New-Object System.IO.StreamReader($packageEntry.Open())
+                try {
+                    $extensionPackage = $reader.ReadToEnd() | ConvertFrom-Json
+                }
+                finally {
+                    $reader.Dispose()
+                }
+
+                if (
+                    $extensionPackage.publisher -ne $extensionPublisher -or
+                    $extensionPackage.name -ne $extensionName -or
+                    $extensionPackage.version -ne $extensionVersion
+                ) {
+                    throw "Downloaded VSIX identity/version does not match the pinned extension $extensionId@$extensionVersion."
                 }
             }
+            finally {
+                $archive.Dispose()
+            }
+
+            & $codeCommandPath --install-extension $vsixPath --force
+            if ($LASTEXITCODE -ne 0) {
+                throw "VS Code failed to install $extensionId from the verified local VSIX (exit code $LASTEXITCODE)."
+            }
+
+            $installedExtensionIds += $extensionId.ToLowerInvariant()
+            Write-Host "Installed $extensionId@$extensionVersion"
+        }
+        finally {
+            if (Test-Path -LiteralPath $temporaryRoot) {
+                Remove-Item -LiteralPath $temporaryRoot -Recurse -Force
+            }
+        }
     }
 }
 

@@ -8,6 +8,8 @@
     "editor.unicodeHighlight.allowedLocales": {
         "ru": true
     },
+    "editor.inlayHints.enabled": "on",
+    "editor.parameterHints.enabled": true,
     "debug.onTaskErrors": "abort",
     "workbench.activityBar.location": "hidden",
     "workbench.statusBar.visible": false,

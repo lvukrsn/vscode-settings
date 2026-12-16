@@ -1,11 +1,22 @@
 [CmdletBinding()]
 param(
-    [string]$Target = "all"
+    [string]$Target = "all",
+    [switch]$ConfigureOnly,
+    [switch]$SeaBattle
 )
 
 $ErrorActionPreference = "Stop"
 
-$projectRoot = Split-Path -Parent $PSScriptRoot
+$workspaceRoot = Split-Path -Parent $PSScriptRoot
+$projectRoot = $workspaceRoot
+
+if ($SeaBattle) {
+    $projectRoot = Join-Path $workspaceRoot "lab10_sea_battle"
+    if (-not (Test-Path -LiteralPath (Join-Path $projectRoot "CMakeLists.txt") -PathType Leaf)) {
+        throw "The separate SeaBattle CMake project was not found: $projectRoot"
+    }
+}
+
 $buildDir = Join-Path $projectRoot "build"
 $markerName = ".vscode-msvc-toolchain.json"
 
@@ -224,7 +235,8 @@ if ($needsConfigure) {
         "-G", "Ninja",
         "-DCMAKE_MAKE_PROGRAM:FILEPATH=$ninjaPath",
         "-DCMAKE_CXX_COMPILER:FILEPATH=$compilerPath",
-        "-DCMAKE_BUILD_TYPE:STRING=Debug"
+        "-DCMAKE_BUILD_TYPE:STRING=Debug",
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS:BOOL=ON"
     )
 
     Write-Host "Configuring the project with the detected MSVC Build Tools..."
@@ -235,6 +247,16 @@ if ($needsConfigure) {
     }
 
     Set-Content -LiteralPath $markerPath -Value $toolchainMarker -Encoding UTF8
+}
+
+$compileDatabasePath = Join-Path $buildDir "compile_commands.json"
+if (-not (Test-Path -LiteralPath $compileDatabasePath -PathType Leaf)) {
+    throw "CMake did not generate compile_commands.json: $compileDatabasePath"
+}
+
+if ($ConfigureOnly) {
+    Write-Host "Compilation database ready: $compileDatabasePath"
+    exit 0
 }
 
 $buildArguments = @("--build", $buildDir, "--config", "Debug")
