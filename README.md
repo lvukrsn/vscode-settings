@@ -7,7 +7,7 @@ This repository contains one shared Windows configuration for the MosPolytech C+
 There are three installation paths:
 
 - **One-command online install (recommended):** run the public GitHub launcher below. It installs Git for Windows and VS Code, then detects and reuses an existing Visual Studio installation. If its C++ toolchain is incomplete, the installer adds MSVC x64/x86, the Windows 11 SDK, CMake, and Ninja to that same Visual Studio instance. If Visual Studio is absent, it installs standalone Visual Studio Build Tools. It then installs clangd, all repository extensions, and the shared settings.
-- **Existing toolchain setup:** run `setup.ps1) on a computer that already has Git, VS Code, and a complete Visual Studio C++ toolchain. This path configures VS Code but does not install or modify Visual Studio components.
+- **Existing toolchain setup:** run `setup.ps1` on a computer that already has Git, VS Code, and a complete Visual Studio C++ toolchain. This path configures VS Code but does not install or modify Visual Studio components.
 - **Offline setup:** prepare a complete OfflineKit once on an internet-connected Windows computer, copy it to an external drive, then run `install.bat` on a Windows 11 x64 computer. The target computer installs from local files and does not need internet access.
 
 ## What the configuration does
@@ -40,7 +40,7 @@ This is the recommended path when the target computer has internet access. It do
 
 Open **Windows PowerShell as Administrator** and paste this block:
 
-\`\`\`powershell
+```powershell
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
@@ -54,17 +54,17 @@ Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $bootstrapPath
 if (-not $?) {
     throw "The MosPolytech installer returned an error."
 }
-\`\`\`
+```
 
 The public launcher requires no GitHub login, token, or preinstalled Git. It downloads the signed Git and VS Code installers, clones this public repository, and then:
 
 - **If Visual Studio is already installed:** checks the existing instance. If MSVC, the Windows SDK, CMake, or Ninja are missing, it modifies that same Visual Studio installation using the official Visual Studio Installer. It does not uninstall or replace the IDE.
 - **If Visual Studio is not installed:** installs standalone Visual Studio Build Tools with the required C++ components.
-- Installs the pinned clangd release and all extensions in \`extensions.txt\).
+- Installs the pinned clangd release and all extensions in `extensions.txt\).
 - Applies the shared VS Code settings, keybindings, and Git Bash as the integrated terminal.
-- Detects a \`polytech_lab\` project in the standard locations and configures it when found. No project source code is downloaded or modified.
+- Detects a `polytech_lab` project in the standard locations and configures it when found. No project source code is downloaded or modified.
 
-Visual Studio Setup may show its own progress window. Do not close it. If Setup requests a restart, restart Windows and run \`%USERPROFILE%\source\repos\vscode-settings\install-all.ps1\` again from an elevated PowerShell window. The installer detects already installed components and continues. Logs are saved under \`%LOCALAPPDATA%\MosPolytech\InstallLogs\`.
+Visual Studio Setup may show its own progress window. Do not close it. If Setup requests a restart, restart Windows and run `%USERPROFILE%\source\repos\vscode-settings\install-all.ps1` again from an elevated PowerShell window. The installer detects already installed components and continues. Logs are saved under `%LOCALAPPDATA%\MosPolytech\InstallLogs`.
 
 The one-command installer installs VS Code alongside Visual Studio; it does not remove Visual Studio. The IDE can remain installed, while VS Code becomes the configured editor for the shared C++ workflow.
 
@@ -98,30 +98,25 @@ Temporary extraction files created by the test script are always removed. A fail
 
 ## First-time setup
 
-### Get this repository
+### Recommended: install the complete environment
 
-The repository is private. The GitHub account used on the computer must have read access.
+Use the **One-command online installation** section above. It is the recommended option for a new computer or for a computer where Visual Studio is already installed. No manual Git clone or GitHub token is required.
 
-If Git is already installed:
+### Manual configuration for an existing toolchain
+
+If Git, VS Code, and a complete Visual Studio C++ toolchain are already installed, you can clone the public repository and run only the VS Code configuration:
 
 ```powershell
 New-Item -ItemType Directory -Force "$HOME\source\repos" | Out-Null
 Set-Location "$HOME\source\repos"
 git clone --branch feature/one-click-offline-kit https://github.com/lvukrsn/vscode-settings.git
-```
-
-If Git is not installed yet, open this repository in a browser while signed in to GitHub, choose **Code → Download ZIP**, extract the archive, and open PowerShell in the extracted `vscode-settings` folder. The setup script will install Git for Windows.
-
-### Run the setup
-
-```powershell
 Set-Location "$HOME\source\repos\vscode-settings"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\setup.ps1"
 ```
 
-If you extracted a ZIP, run the second command from the extracted folder instead. When Git for Windows is installed, its installer may request UAC administrator approval.
+This manual path does not install or modify Visual Studio components. For a computer that needs MSVC, the Windows SDK, CMake, or Ninja, use `install-all.ps1` instead.
 
-If `polytech_lab` is located at `$HOME\source\repos\polytech_lab` or beside `vscode-settings`, the script detects it automatically. Otherwise, it skips workspace configuration. You can later rerun setup and pass a project path explicitly:
+If `polytech_lab` is located at `$HOME\source\repos\polytech_lab` or beside `vscode-settings`, the script detects it automatically. Otherwise, user-level settings are configured and workspace-specific files are skipped. To configure a project explicitly:
 
 ```powershell
 .\setup.ps1 -WorkspacePath "D:\Projects\polytech_lab"
@@ -129,7 +124,7 @@ If `polytech_lab` is located at `$HOME\source\repos\polytech_lab` or beside `vsc
 
 ### Install missing C++ components
 
-For an existing installation that uses `setup.ps1) directly, Visual Studio Build Tools must already contain the C++ build tools workload, MSVC x64/x86 build tools, the Windows 11 SDK, and **C++ CMake tools for Windows**. For a clean computer, use `install-all.ps1`; it installs those components automatically. For **offline setup**, they are installed from the prepared local layout.
+The recommended `install-all.ps1` command detects an existing Visual Studio edition and adds the C++ build tools workload, MSVC x64/x86, Windows SDK, and **C++ CMake tools for Windows** to that instance. If Visual Studio is absent, it installs standalone Visual Studio Build Tools. For **offline setup**, these components are installed from the prepared local layout.
 
 ## C++ language tooling
 
