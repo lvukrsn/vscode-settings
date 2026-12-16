@@ -1,0 +1,181 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$SourceFile
+)
+
+$ErrorActionPreference = "Stop"
+
+if (-not (Test-Path -LiteralPath $SourceFile -PathType Leaf)) {
+    throw "Active C++ source file was not found: $SourceFile"
+}
+
+$sourcePath = (Resolve-Path -LiteralPath $SourceFile).Path
+$sourceExtension = [IO.Path]::GetExtension($sourcePath).ToLowerInvariant()
+if ($sourceExtension -notin @(".cpp", ".cxx", ".cc", ".c++")) {
+    throw "F5 supports C++ source files only. Active file: $sourcePath"
+}
+
+$programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
+    $programFilesX86 = [Environment]::GetFolderPath("ProgramFiles")
+}
+
+$vswhereCandidates = @(
+    (Join-Path $programFilesX86 "Microsoft Visual Studio\Installer\vswhere.exe"),
+    (Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Microsoft Visual Studio\Installer\vswhere.exe")
+) | Select-Object -Unique
+
+$vswherePath = $vswhereCandidates |
+    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+    Select-Object -First 1
+
+if (-not $vswherePath) {
+    throw "vswhere.exe was not found. Repair Visual Studio Installer or the MSVC Build Tools installation."
+}
+
+$vswhereOutput = & $vswherePath -all -products "*" -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json 2>$null
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($vswhereOutput -join ""))) {
+    throw "vswhere could not find a Visual Studio instance with the MSVC x64/x86 component."
+}
+
+try {
+    $instances = @(($vswhereOutput -join [Environment]::NewLine) | ConvertFrom-Json)
+}
+catch {
+    throw "Could not parse the Visual Studio installation list: $($_.Exception.Message)"
+}
+
+$hostVersion = [Environment]::OSVersion.Version
+$isWindows10 = ($hostVersion.Major -eq 10 -and $hostVersion.Build -lt 22000)
+$selected = $null
+
+foreach ($instance in ($instances | Sort-Object {
+    try { [version]$_.installationVersion } catch { [version]"0.0" }
+} -Descending)) {
+    try {
+        $instanceVersion = [version]$instance.installationVersion
+    }
+    catch {
+        continue
+    }
+
+    if ($isWindows10 -and $instanceVersion.Major -ne 17) {
+        continue
+    }
+
+    $instanceRoot = [string]$instance.installationPath
+    if ([string]::IsNullOrWhiteSpace($instanceRoot)) {
+        continue
+    }
+
+    $vsDevCmd = Join-Path $instanceRoot "Common7\Tools\VsDevCmd.bat"
+    $msvcRoot = Join-Path $instanceRoot "VC\Tools\MSVC"
+    if (-not (Test-Path -LiteralPath $vsDevCmd -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $msvcRoot -PathType Container)) {
+        continue
+    }
+
+    $toolset = Get-ChildItem -LiteralPath $msvcRoot -Directory |
+        Where-Object {
+            $_.Name -match '^\d+(\.\d+)+' -and
+            (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\cl.exe") -PathType Leaf)
+        } |
+        Sort-Object { [version]$_.Name } -Descending |
+        Select-Object -First 1
+
+    if ($toolset) {
+        $selected = [pscustomobject]@{
+            VsDevCmd = $vsDevCmd
+            Toolset = $toolset.Name
+        }
+        break
+    }
+}
+
+if (-not $selected) {
+    throw "No complete MSVC x64 compiler was found. Install the Desktop development with C++ workload."
+}
+
+# Import the developer environment selected by Visual Studio Installer.
+$tempEnvironmentScript = Join-Path $env:TEMP ("mospolytech-msvc-env-" + [guid]::NewGuid().ToString("N") + ".cmd")
+$environmentScript = @"
+@echo off
+call "$($selected.VsDevCmd)" -arch=amd64 -host_arch=amd64 -vcvars_ver=$($selected.Toolset) >nul 2>nul
+if errorlevel 1 exit /b 1
+set
+"@
+
+try {
+    Set-Content -LiteralPath $tempEnvironmentScript -Value $environmentScript -Encoding ASCII
+    $environmentCommand = '"' + $tempEnvironmentScript + '"'
+    $environmentLines = & $env:ComSpec /d /c $environmentCommand
+    $environmentExitCode = $LASTEXITCODE
+}
+finally {
+    if (Test-Path -LiteralPath $tempEnvironmentScript) {
+        Remove-Item -LiteralPath $tempEnvironmentScript -Force
+    }
+}
+
+if ($environmentExitCode -ne 0) {
+    throw "VsDevCmd failed to initialize the MSVC environment."
+}
+
+foreach ($line in $environmentLines) {
+    $separator = $line.IndexOf("=")
+    if ($separator -le 0) {
+        continue
+    }
+
+    $name = $line.Substring(0, $separator)
+    $value = $line.Substring($separator + 1)
+
+    if ($name -match "^[A-Za-z_][A-Za-z0-9_]*$") {
+        [Environment]::SetEnvironmentVariable($name, $value, [EnvironmentVariableTarget]::Process)
+    }
+}
+
+$compilerCommand = Get-Command "cl.exe" -ErrorAction SilentlyContinue
+if (-not $compilerCommand -or -not $compilerCommand.Source) {
+    throw "cl.exe was not available after initializing the MSVC environment."
+}
+
+$sourceDirectory = Split-Path -Parent $sourcePath
+$baseName = [IO.Path]::GetFileNameWithoutExtension($sourcePath)
+$outputExe = Join-Path $sourceDirectory ($baseName + ".exe")
+$tempObjectDirectory = Join-Path $env:TEMP ("MosPolytech-ActiveCpp-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $tempObjectDirectory -Force | Out-Null
+$outputObject = Join-Path $tempObjectDirectory ($baseName + ".obj")
+$outputPdb = Join-Path $tempObjectDirectory ($baseName + ".pdb")
+
+$compilerArguments = @(
+    "/nologo",
+    "/EHsc",
+    "/Zi",
+    "/Od",
+    "/std:c++20",
+    "/Fo$outputObject",
+    "/Fd$outputPdb",
+    "/Fe$outputExe",
+    $sourcePath
+)
+
+Push-Location -LiteralPath $sourceDirectory
+try {
+    Write-Host "Compiler: $($compilerCommand.Source)"
+    Write-Host "Source:   $sourcePath"
+    Write-Host "Output:   $outputExe"
+
+    & $compilerCommand.Source @compilerArguments
+    $compileExitCode = $LASTEXITCODE
+}
+finally {
+    Pop-Location
+}
+
+if ($compileExitCode -ne 0) {
+    throw "MSVC compilation failed with exit code $compileExitCode."
+}
+
+Write-Host "Build succeeded." -ForegroundColor Green
