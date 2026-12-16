@@ -501,6 +501,42 @@ function Get-LocalRepository {
     return $localRepository
 }
 
+
+function Assert-RepositoryPowerShellSyntax {
+    param([Parameter(Mandatory = $true)][string]$RepositoryRoot)
+
+    $scriptsToValidate = @(
+        "setup.ps1",
+        "sync.ps1",
+        "workspace\build-msvc.ps1"
+    )
+
+    foreach ($relativePath in $scriptsToValidate) {
+        $scriptPath = Join-Path $RepositoryRoot $relativePath
+        if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) {
+            throw "Required PowerShell script is missing: $scriptPath"
+        }
+
+        $tokens = $null
+        $parseErrors = $null
+        [void][System.Management.Automation.Language.Parser]::ParseFile(
+            $scriptPath,
+            [ref]$tokens,
+            [ref]$parseErrors
+        )
+
+        if ($parseErrors -and $parseErrors.Count -gt 0) {
+            $errorDetails = ($parseErrors | ForEach-Object {
+                "line $($_.Extent.StartLineNumber): $($_.Message)"
+            }) -join [Environment]::NewLine
+
+            throw "PowerShell syntax validation failed for '$relativePath':$([Environment]::NewLine)$errorDetails"
+        }
+
+        Write-Host ("PowerShell syntax verified: {0}" -f $relativePath) -ForegroundColor Green
+    }
+}
+
 try {
     Write-Stage "MosPolytech complete online installer"
     Write-Host "The installer downloads software directly from official providers."
@@ -533,6 +569,9 @@ try {
     }
 
     $resolvedRepository = Get-LocalRepository
+
+    Write-Stage "Validating the downloaded PowerShell setup scripts"
+    Assert-RepositoryPowerShellSyntax -RepositoryRoot $resolvedRepository
 
     Install-VSCode
 
