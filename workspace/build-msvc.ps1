@@ -20,48 +20,93 @@ if ($SeaBattle) {
 $buildDir = Join-Path $projectRoot "build"
 $markerName = ".vscode-msvc-toolchain.json"
 
-# Find the standalone Build Tools installation.
-$vswherePath = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-if (-not (Test-Path -LiteralPath $vswherePath -PathType Leaf)) {
-    throw "vswhere.exe was not found. Install Visual Studio Build Tools with the C++ workload."
+# Find a complete Visual Studio C++ instance (Community, Professional,
+# Enterprise, or standalone Build Tools). Do not require the Build Tools edition:
+# the MSVC compiler and CMake/Ninja components are also installed in full VS editions.
+$programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
+    $programFilesX86 = [Environment]::GetFolderPath("ProgramFiles")
 }
 
-$buildToolsPath = (& $vswherePath -latest -products Microsoft.VisualStudio.Product.BuildTools  -property installationPath | Select-Object -First 1)
-if ([string]::IsNullOrWhiteSpace($buildToolsPath)) {
-    throw "No Visual Studio Build Tools installation with the MSVC x64/x86 component was found."
+$vswhereCandidates = @(
+    (Join-Path $programFilesX86 "Microsoft Visual Studio\Installer\vswhere.exe"),
+    (Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Microsoft Visual Studio\Installer\vswhere.exe")
+) | Select-Object -Unique
+
+$vswherePath = $vswhereCandidates |
+    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+    Select-Object -First 1
+
+if (-not $vswherePath) {
+    throw "vswhere.exe was not found. Install Visual Studio 2022/2026 or Visual Studio Build Tools with the C++ workload."
 }
-$buildToolsPath = $buildToolsPath.Trim()
 
-$vsDevCmdPath = Join-Path $buildToolsPath "Common7\Tools\VsDevCmd.bat"
-$cmakePath = Join-Path $buildToolsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
-$ninjaPath = Join-Path $buildToolsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
+$detectedPaths = @(
+    & $vswherePath -all -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+)
 
-foreach ($path in @($vsDevCmdPath, $cmakePath, $ninjaPath)) {
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-        throw "Required Build Tools file is missing: $path. Add the C++ CMake tools component."
+$visualStudioInstances = foreach ($detectedPath in $detectedPaths) {
+    if ([string]::IsNullOrWhiteSpace($detectedPath)) {
+        continue
+    }
+
+    $candidateRoot = $detectedPath.Trim()
+    $candidateVsDevCmd = Join-Path $candidateRoot "Common7\Tools\VsDevCmd.bat"
+    $candidateCMake = Join-Path $candidateRoot "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+    $candidateNinja = Join-Path $candidateRoot "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
+    $candidateMsvcRoot = Join-Path $candidateRoot "VC\Tools\MSVC"
+
+    if (
+        -not (Test-Path -LiteralPath $candidateVsDevCmd -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $candidateCMake -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $candidateNinja -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $candidateMsvcRoot -PathType Container)
+    ) {
+        continue
+    }
+
+    $candidateToolset = Get-ChildItem -LiteralPath $candidateMsvcRoot -Directory |
+        Where-Object {
+            $_.Name -match '^\d+(\.\d+)+' -and
+            (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\cl.exe") -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\link.exe") -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $_.FullName "lib\x64\msvcrtd.lib") -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $_.FullName "include\vcruntime.h") -PathType Leaf)
+        } |
+        Sort-Object { [version]$_.Name } -Descending |
+        Select-Object -First 1
+
+    if (-not $candidateToolset) {
+        continue
+    }
+
+    [PSCustomObject]@{
+        InstallationPath = $candidateRoot
+        VsDevCmdPath = $candidateVsDevCmd
+        CMakePath = $candidateCMake
+        NinjaPath = $candidateNinja
+        MsvcRoot = $candidateMsvcRoot
+        ToolsetDirectory = $candidateToolset
     }
 }
 
-# Select a complete MSVC toolset BEFORE initializing the developer environment.
-$msvcRoot = Join-Path $buildToolsPath "VC\Tools\MSVC"
-
-if (-not (Test-Path -LiteralPath $msvcRoot -PathType Container)) {
-    throw "MSVC toolset directory was not found: $msvcRoot"
+$selectedInstance = $visualStudioInstances | Select-Object -First 1
+if (-not $selectedInstance) {
+    throw "No complete Visual Studio C++ instance was found. Install the MSVC x64/x86 component and the C++ CMake tools (CMake and Ninja) in Visual Studio Installer."
 }
 
-$toolsetDirectory = Get-ChildItem -LiteralPath $msvcRoot -Directory |
-    Where-Object {
-        $_.Name -match '^\d+(\.\d+)+$' -and
-        (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\cl.exe") -PathType Leaf) -and
-        (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\link.exe") -PathType Leaf) -and
-        (Test-Path -LiteralPath (Join-Path $_.FullName "lib\x64\msvcrtd.lib") -PathType Leaf) -and
-        (Test-Path -LiteralPath (Join-Path $_.FullName "include\vcruntime.h") -PathType Leaf)
-    } |
-    Sort-Object { [version]$_.Name } -Descending |
-    Select-Object -First 1
+$buildToolsPath = $selectedInstance.InstallationPath
+$vsDevCmdPath = $selectedInstance.VsDevCmdPath
+$cmakePath = $selectedInstance.CMakePath
+$ninjaPath = $selectedInstance.NinjaPath
 
-if (-not $toolsetDirectory) {
-    throw "No complete MSVC x64 toolset was found under: $msvcRoot"
+# Select a complete MSVC toolset BEFORE initializing the developer environment.
+# Reuse the complete toolset already verified for the selected Visual Studio instance.
+$msvcRoot = Join-Path $buildToolsPath "VC\Tools\MSVC"
+$toolsetDirectory = $selectedInstance.ToolsetDirectory
+
+if (-not (Test-Path -LiteralPath $msvcRoot -PathType Container) -or -not $toolsetDirectory) {
+    throw "The selected Visual Studio instance does not contain a complete MSVC x64 toolset: $buildToolsPath"
 }
 
 $toolsetVersion = $toolsetDirectory.Name
@@ -142,7 +187,7 @@ foreach ($line in $environmentLines) {
     }
 }
 
-# Resolve the compiler from the Build Tools instance selected by vswhere.
+# Resolve the compiler from the Visual Studio instance selected by vswhere.
 # Do not trust VCToolsInstallDir blindly: a previously opened VS developer shell can
 # leave stale Community/Insiders variables in the process environment.
 $msvcRoot = Join-Path $buildToolsPath "VC\Tools\MSVC"
@@ -203,7 +248,7 @@ if (-not (Test-Path -LiteralPath $runtimeLibrary -PathType Leaf)) {
 
 $env:LIB = $libraryPaths -join ";"
 
-Write-Host "Build Tools: $buildToolsPath"
+Write-Host "Visual Studio instance: $buildToolsPath"
 Write-Host "MSVC: $toolsetVersion"
 Write-Host "Compiler: $compilerPath"
 Write-Host "CMake: $cmakePath"
@@ -214,8 +259,8 @@ Write-Host "MSVC libraries: $msvcLibraryPath"
 # The marker belongs to this launcher. A build folder without a matching marker is treated
 # as a cache from another toolchain and is preserved under a timestamped backup name.
 $toolchainMarker = [ordered]@{
-    LauncherVersion = 3
-    BuildTools = $buildToolsPath
+    LauncherVersion = 4
+    VisualStudio = $buildToolsPath
     MSVC = $toolsetVersion
     Compiler = $compilerPath
     CMake = $cmakePath
@@ -269,7 +314,7 @@ if ($needsConfigure) {
         "-DCMAKE_EXPORT_COMPILE_COMMANDS:BOOL=ON"
     )
 
-    Write-Host "Configuring the project with the detected MSVC Build Tools..."
+    Write-Host "Configuring the project with the detected Visual Studio MSVC toolchain..."
     & $cmakePath @configureArguments
 
     if ($LASTEXITCODE -ne 0) {
