@@ -17,6 +17,56 @@ $offlineManifestData = $null
 $offlineExtensionMap = @{}
 $offlineClangdArchivePath = $null
 
+function Get-CurlExecutablePath {
+    $command = Get-Command "curl.exe" -ErrorAction SilentlyContinue
+    if ($command -and $command.Source -and (Test-Path -LiteralPath $command.Source -PathType Leaf)) {
+        return (Resolve-Path -LiteralPath $command.Source).Path
+    }
+
+    $gitRoots = [System.Collections.Generic.List[string]]::new()
+    $gitCommand = Get-Command "git.exe" -ErrorAction SilentlyContinue
+    if ($gitCommand -and $gitCommand.Source) {
+        $gitCommandDirectory = Split-Path -Parent $gitCommand.Source
+        $gitRoot = Split-Path -Parent $gitCommandDirectory
+        if ((Split-Path -Leaf $gitRoot) -ieq "usr") {
+            $gitRoot = Split-Path -Parent $gitRoot
+        }
+        if (-not [string]::IsNullOrWhiteSpace($gitRoot)) {
+            $gitRoots.Add($gitRoot)
+        }
+    }
+
+    $programFiles = [Environment]::GetFolderPath("ProgramFiles")
+    $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+    foreach ($knownRoot in @(
+        (Join-Path $programFiles "Git"),
+        (Join-Path $programFilesX86 "Git"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Git")
+    )) {
+        if ($knownRoot -and (Test-Path -LiteralPath $knownRoot -PathType Container)) {
+            $gitRoots.Add($knownRoot)
+        }
+    }
+
+    foreach ($gitRoot in ($gitRoots | Select-Object -Unique)) {
+        foreach ($relativePath in @(
+            "mingw64\bin\curl.exe",
+            "usr\bin\curl.exe",
+            "bin\curl.exe"
+        )) {
+            $candidate = Join-Path $gitRoot $relativePath
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                return (Resolve-Path -LiteralPath $candidate).Path
+            }
+        }
+    }
+
+    return $null
+}
+
+
+$curlExePath = Get-CurlExecutablePath
+
 if (-not [string]::IsNullOrWhiteSpace($OfflineRoot)) {
     $manifestPath = Join-Path $OfflineRoot "offline-manifest.json"
     if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
@@ -257,8 +307,8 @@ else {
     }
 }
 
-if (-not $OfflineRoot -and -not (Get-Command "curl.exe" -ErrorAction SilentlyContinue)) {
-    $missingComponents.Add("curl.exe (required for verified clangd and VSIX downloads; normally included with Windows 10/11).")
+if (-not $OfflineRoot -and -not $PreflightOnly -and -not $curlExePath) {
+    $missingComponents.Add("curl.exe was not found in Windows or the Git for Windows runtime directories (mingw64\\bin or usr\\bin).")
 }
 
 if ($missingComponents.Count -gt 0) {
@@ -316,13 +366,12 @@ if (-not $clangdIsValid) {
             Write-Host "Using local clangd archive from the offline kit."
         }
         else {
-            $curlCommand = Get-Command "curl.exe" -ErrorAction SilentlyContinue
-            if (-not $curlCommand) {
-                throw "curl.exe was not found. It is required to download the pinned clangd release."
+            if (-not $curlExePath) {
+                throw "curl.exe was not found in Windows or the Git for Windows runtime directories."
             }
             $archivePath = Join-Path $temporaryRoot "clangd-windows-$clangdVersion.zip"
             Write-Host "Downloading official clangd $clangdVersion..."
-            & $curlCommand.Source -fL --retry 2 --connect-timeout 20 --max-time 900 -o $archivePath $clangdArchiveUrl
+            & $curlExePath -fL --retry 2 --connect-timeout 20 --max-time 900 -o $archivePath $clangdArchiveUrl
             if ($LASTEXITCODE -ne 0) {
                 throw "clangd download failed with curl exit code $LASTEXITCODE."
             }
@@ -514,8 +563,7 @@ if ($InstallExtensions) {
         }
 
         $extensionUrl = "https://marketplace.visualstudio.com/_apis/public/gallery/publishers/$extensionPublisher/vsextensions/$extensionName/$extensionVersion/vspackage"
-        $curlCommand = Get-Command "curl.exe" -ErrorAction SilentlyContinue
-        if (-not $curlCommand) {
+        if (-not $curlExePath) {
             throw "curl.exe was not found; cannot download the pinned VS Code extension $extensionId."
         }
 
@@ -527,7 +575,7 @@ if ($InstallExtensions) {
 
         try {
             Write-Host "Downloading $extensionId@$extensionVersion..."
-            & $curlCommand.Source -fL --compressed --retry 2 --connect-timeout 20 --max-time 1800 -o $downloadPath $extensionUrl
+            & $curlExePath -fL --compressed --retry 2 --connect-timeout 20 --max-time 1800 -o $downloadPath $extensionUrl
             if ($LASTEXITCODE -ne 0) {
                 throw "Download failed for $extensionId (curl exit code $LASTEXITCODE)."
             }
