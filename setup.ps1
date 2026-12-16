@@ -110,7 +110,8 @@ function Install-WinGetPackage {
     Write-Host "Installing $PackageId through Windows Package Manager..." -ForegroundColor Cyan
     Write-Host "Git for Windows may request UAC administrator approval; approve it to continue."
 
-    & $WinGetPath install --id $PackageId --exact --source winget --silent --accept-source-agreements --accept-package-agreements
+    # Keep winget progress visible without adding native output to this function's success pipeline.
+    & $WinGetPath install --id $PackageId --exact --source winget --silent --accept-source-agreements --accept-package-agreements | Out-Host
     $installExitCode = $LASTEXITCODE
 
     if ($installExitCode -ne 0) {
