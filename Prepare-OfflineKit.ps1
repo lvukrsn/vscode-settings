@@ -25,6 +25,7 @@ if ([Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT -or -not 
 foreach ($required in @(
     "setup.ps1",
     "sync.ps1",
+    "Test-OfflineKit.ps1",
     "install.bat",
     "install-offline.ps1",
     "extensions.txt",
@@ -175,7 +176,7 @@ Write-Host "Output: $outputFull"
 Write-Host "The Build Tools cache can be several gigabytes; keep the output on a drive with ample free space."
 
 # Copy the configuration repository into the kit. Do not copy .git or project source code.
-foreach ($item in @("setup.ps1", "sync.ps1", "install.bat", "install-offline.ps1", "extensions.txt", "README.md", "user", "workspace")) {
+foreach ($item in @("setup.ps1", "sync.ps1", "Test-OfflineKit.ps1", "install.bat", "install-offline.ps1", "extensions.txt", "README.md", "user", "workspace")) {
     Copy-Item -LiteralPath (Join-Path $repoRoot $item) -Destination $outputFull -Recurse -Force
 }
 
