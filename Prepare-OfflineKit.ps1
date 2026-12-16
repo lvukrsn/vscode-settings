@@ -159,7 +159,9 @@ function Get-ExtensionPackageInfo {
     finally {
         $archive.Dispose()
         if ($zipPath -ne $VsixPath -and (Test-Path -LiteralPath $zipPath)) {
-            Remove-Item -LiteralPath $zipPath -Force
+            $normalizedPath = "$VsixPath.normalized"
+            Move-Item -LiteralPath $zipPath -Destination $normalizedPath -Force
+            Move-Item -LiteralPath $normalizedPath -Destination $VsixPath -Force
         }
     }
 }
