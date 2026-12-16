@@ -724,8 +724,9 @@ if ($InstallExtensions) {
             if ($extensionId -eq "ms-vscode.cpptools") {
                 # Remove stale/universal or wrong-architecture copies before installing the verified platform VSIX.
                 Write-Host "Removing cached Microsoft C/C++ extension copies..."
-                & $codeCommandPath --uninstall-extension $extensionId 2>$null
-                $extensionUninstallExitCode = $LASTEXITCODE
+                # The extension directory is removed directly below. Avoid invoking
+                # the CLI uninstaller here: its Node.js deprecation warning is written to
+                # stderr and can become terminating under PowerShell 5.1 with Stop preference.
                 $installedExtensionsRoot = Join-Path $HOME ".vscode\extensions"
 
                 if (Test-Path -LiteralPath $installedExtensionsRoot -PathType Container) {
