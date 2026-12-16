@@ -161,6 +161,28 @@ $outputExe = Join-Path $sourceDirectory ($baseName + ".exe")
 $outputPdb = Join-Path $sourceDirectory ($baseName + ".pdb")
 $tempObjectDirectory = Join-Path $env:TEMP ("MosPolytech-ActiveCpp-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tempObjectDirectory -Force | Out-Null
+
+# Add a tiny startup translation unit that switches the external Windows console
+# to UTF-8 before main(). Source files are compiled as UTF-8 via /utf-8, so the
+# console must use the matching code page to display Russian text correctly.
+$consoleBootstrapPath = Join-Path $tempObjectDirectory "mospolytech_console_utf8.cpp"
+$consoleBootstrapSource = @'
+#include <Windows.h>
+
+namespace {
+struct MosPolytechConsoleCodePageBootstrap {
+    MosPolytechConsoleCodePageBootstrap() noexcept {
+        ::SetConsoleCP(CP_UTF8);
+        ::SetConsoleOutputCP(CP_UTF8);
+    }
+};
+
+MosPolytechConsoleCodePageBootstrap g_mospolytechConsoleCodePageBootstrap;
+}
+'@
+Set-Content -LiteralPath $consoleBootstrapPath -Value $consoleBootstrapSource -Encoding ASCII
+$sourceFiles += $consoleBootstrapPath
+
 $compilerPdb = Join-Path $tempObjectDirectory ($baseName + ".compiler.pdb")
 
 $compilerArguments = @(
