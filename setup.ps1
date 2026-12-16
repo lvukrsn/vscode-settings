@@ -1,14 +1,179 @@
+#requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateSet("portable", "main-pc", "laptop")]
-    [string]$Profile = "portable",
-
-    [string]$WorkspacePath,
-
-    [switch]$InstallExtensions
+    [string]$WorkspacePath
 )
 
 $ErrorActionPreference = "Stop"
+
+function Get-VSCodeCliPath {
+    foreach ($commandName in @("code.cmd", "code")) {
+        $command = Get-Command $commandName -ErrorAction SilentlyContinue
+        if ($command -and $command.Source -and (Test-Path -LiteralPath $command.Source -PathType Leaf)) {
+            return $command.Source
+        }
+    }
+
+    $programFiles = [Environment]::GetFolderPath("ProgramFiles")
+    $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+    $candidates = @(
+        (Join-Path $env:LOCALAPPDATA "Programs\Microsoft VS Code\bin\code.cmd"),
+        (Join-Path $programFiles "Microsoft VS Code\bin\code.cmd"),
+        (Join-Path $programFilesX86 "Microsoft VS Code\bin\code.cmd")
+    )
+
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+        }
+    }
+
+    return $null
+}
+
+function Get-GitBashPath {
+    $programFiles = [Environment]::GetFolderPath("ProgramFiles")
+    $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+    $candidates = @(
+        (Join-Path $programFiles "Git\bin\bash.exe"),
+        (Join-Path $programFiles "Git\usr\bin\bash.exe"),
+        (Join-Path $programFilesX86 "Git\bin\bash.exe"),
+        (Join-Path $programFilesX86 "Git\usr\bin\bash.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Git\bin\bash.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Git\usr\bin\bash.exe")
+    )
+
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+        }
+    }
+
+    $gitCommand = Get-Command "git.exe" -ErrorAction SilentlyContinue
+    if ($gitCommand -and $gitCommand.Source) {
+        $gitPath = $gitCommand.Source
+        $gitDirectory = Split-Path -Parent $gitPath
+        if ((Split-Path -Leaf $gitDirectory) -ieq "cmd") {
+            $gitRoot = Split-Path -Parent $gitDirectory
+            foreach ($relativePath in @("bin\bash.exe", "usr\bin\bash.exe")) {
+                $candidate = Join-Path $gitRoot $relativePath
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                    return (Resolve-Path -LiteralPath $candidate).Path
+                }
+            }
+        }
+
+        $execPath = (& $gitPath --exec-path 2>$null | Select-Object -First 1)
+        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($execPath)) {
+            $gitRoot = $execPath.Trim()
+            for ($level = 0; $level -lt 3; $level++) {
+                $gitRoot = Split-Path -Parent $gitRoot
+            }
+
+            foreach ($relativePath in @("bin\bash.exe", "usr\bin\bash.exe")) {
+                $candidate = Join-Path $gitRoot $relativePath
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                    return (Resolve-Path -LiteralPath $candidate).Path
+                }
+            }
+        }
+    }
+
+    return $null
+}
+
+function Get-WinGetPath {
+    $command = Get-Command "winget.exe" -ErrorAction SilentlyContinue
+    if ($command -and $command.Source) {
+        return $command.Source
+    }
+
+    $candidate = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\winget.exe"
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        return $candidate
+    }
+
+    return $null
+}
+
+function Install-WinGetPackage {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$WinGetPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$PackageId
+    )
+
+    Write-Host ""
+    Write-Host "Installing $PackageId through Windows Package Manager..." -ForegroundColor Cyan
+    Write-Host "Git for Windows may request UAC administrator approval; approve it to continue."
+
+    & $WinGetPath install --id $PackageId --exact --source winget --silent --accept-source-agreements --accept-package-agreements
+    $installExitCode = $LASTEXITCODE
+
+    if ($installExitCode -ne 0) {
+        throw "winget failed to install $PackageId (exit code $installExitCode). Check the Windows Package Manager log and rerun setup."
+    }
+}
+
+Write-Host "=== Universal VS Code environment setup ===" -ForegroundColor Cyan
+
+if (-not [Environment]::Is64BitOperatingSystem) {
+    throw "This setup supports Windows 10/11 x64 only."
+}
+
+if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+    throw "This setup supports Windows only."
+}
+
+$codeCliPath = Get-VSCodeCliPath
+$gitBashPath = Get-GitBashPath
+
+$missingApps = @()
+if (-not $codeCliPath) {
+    $missingApps += "Microsoft.VisualStudioCode"
+}
+if (-not $gitBashPath) {
+    $missingApps += "Git.Git"
+}
+
+if ($missingApps.Count -gt 0) {
+    $winGetPath = Get-WinGetPath
+
+    if (-not $winGetPath) {
+        throw @"
+Windows Package Manager (winget) is required to install missing applications:
+$($missingApps -join ", ")
+
+Install 'App Installer' from Microsoft Store or https://aka.ms/getwinget,
+reopen PowerShell, and run .\setup.ps1 again.
+"@
+    }
+
+    foreach ($packageId in $missingApps) {
+        Install-WinGetPackage -WinGetPath $winGetPath -PackageId $packageId
+    }
+
+    # Refresh the current process PATH in case the installers added command shims.
+    $machinePath = [Environment]::GetEnvironmentVariable("Path", [EnvironmentVariableTarget]::Machine)
+    $userPath = [Environment]::GetEnvironmentVariable("Path", [EnvironmentVariableTarget]::User)
+    $env:Path = @($machinePath, $userPath) -join ";"
+
+    $codeCliPath = Get-VSCodeCliPath
+    $gitBashPath = Get-GitBashPath
+}
+
+if (-not $codeCliPath) {
+    throw "VS Code installation completed, but its CLI (code.cmd) could not be located. Reinstall Visual Studio Code and ensure the command-line tools are installed."
+}
+
+if (-not $gitBashPath) {
+    throw "Git for Windows installation completed, but Git Bash (bash.exe) could not be located. Reopen PowerShell and rerun setup."
+}
+
+Write-Host "VS Code CLI: $codeCliPath" -ForegroundColor Green
+Write-Host "Git Bash:    $gitBashPath" -ForegroundColor Green
 
 $repoRoot = $PSScriptRoot
 $syncScript = Join-Path $repoRoot "sync.ps1"
@@ -17,8 +182,6 @@ if (-not (Test-Path -LiteralPath $syncScript -PathType Leaf)) {
     throw "sync.ps1 was not found: $syncScript"
 }
 
-# By convention, keep polytech_lab beside vscode-settings. Also support the
-# standard source\repos location when the settings repository is elsewhere.
 if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
     $candidatePaths = @(
         (Join-Path (Split-Path -Parent $repoRoot) "polytech_lab"),
@@ -32,30 +195,26 @@ if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
         }
     }
 }
-
-if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
-    throw @"
-Could not automatically locate the polytech_lab project.
-Clone it beside this repository or pass its path explicitly:
-  .\setup.ps1 -WorkspacePath "D:\Projects\polytech_lab"
-"@
-}
-
-if (-not (Test-Path -LiteralPath (Join-Path $WorkspacePath "CMakeLists.txt") -PathType Leaf)) {
-    throw "WorkspacePath must point to the polytech_lab project root: $WorkspacePath"
+elseif (-not (Test-Path -LiteralPath (Join-Path $WorkspacePath "CMakeLists.txt") -PathType Leaf)) {
+    throw "WorkspacePath must point to a project root containing CMakeLists.txt: $WorkspacePath"
 }
 
 $syncParameters = @{
-    Profile = $Profile
-    WorkspacePath = (Resolve-Path -LiteralPath $WorkspacePath).Path
+    InstallExtensions = $true
 }
 
-if ($InstallExtensions) {
-    $syncParameters["InstallExtensions"] = $true
+if (-not [string]::IsNullOrWhiteSpace($WorkspacePath)) {
+    $syncParameters["WorkspacePath"] = (Resolve-Path -LiteralPath $WorkspacePath).Path
+    Write-Host "Project workspace: $($syncParameters.WorkspacePath)" -ForegroundColor Green
+}
+else {
+    Write-Warning "polytech_lab was not found. VS Code user settings and extensions will be configured; workspace-specific files and compilation databases will be skipped."
 }
 
-Write-Host "Applying VS Code profile '$Profile'..."
-Write-Host "Project workspace: $($syncParameters.WorkspacePath)"
-
+Write-Host ""
+Write-Host "Checking the MSVC / Windows SDK / CMake / Ninja toolchain and applying configuration..." -ForegroundColor Cyan
 & $syncScript @syncParameters
 
+Write-Host ""
+Write-Host "Universal setup completed successfully." -ForegroundColor Green
+Write-Host "Restart VS Code or run 'Developer: Reload Window' to reload the configuration."
