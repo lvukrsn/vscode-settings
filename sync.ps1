@@ -1,7 +1,8 @@
 param(
     [string]$WorkspacePath,
     [switch]$InstallExtensions,
-    [switch]$PreflightOnly
+    [switch]$PreflightOnly,
+    [string]$OfflineRoot
 )
 
 $ErrorActionPreference = "Stop"
@@ -12,6 +13,37 @@ $workspaceSource = Join-Path $repoRoot "workspace"
 $buildScriptSource = Join-Path $workspaceSource "build-msvc.bat"
 $buildPowerShellSource = Join-Path $workspaceSource "build-msvc.ps1"
 $extensionsFile = Join-Path $repoRoot "extensions.txt"
+$offlineManifestData = $null
+$offlineExtensionMap = @{}
+$offlineClangdArchivePath = $null
+
+if (-not [string]::IsNullOrWhiteSpace($OfflineRoot)) {
+    $manifestPath = Join-Path $OfflineRoot "offline-manifest.json"
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        throw "OfflineRoot must point to a complete offline kit containing offline-manifest.json: $OfflineRoot"
+    }
+    $OfflineRoot = (Resolve-Path -LiteralPath $OfflineRoot).Path
+    $offlineManifestData = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    if ($offlineManifestData.schemaVersion -ne 1 -or $offlineManifestData.architecture -ne "x64") {
+        throw "Unsupported offline kit manifest or architecture."
+    }
+    if (-not $offlineManifestData.clangd -or -not $offlineManifestData.extensions) {
+        throw "Offline kit manifest is missing clangd or extension records."
+    }
+
+    $offlineClangdArchivePath = Join-Path $OfflineRoot ($offlineManifestData.clangd.file.Replace('/', '\'))
+    if (-not (Test-Path -LiteralPath $offlineClangdArchivePath -PathType Leaf)) {
+        throw "Offline clangd archive is missing: $offlineClangdArchivePath"
+    }
+
+    foreach ($extensionRecord in $offlineManifestData.extensions) {
+        $offlineExtensionMap[$extensionRecord.id.ToLowerInvariant()] = $extensionRecord
+        $extensionAssetPath = Join-Path $OfflineRoot ($extensionRecord.file.Replace('/', '\'))
+        if (-not (Test-Path -LiteralPath $extensionAssetPath -PathType Leaf)) {
+            throw "Offline VSIX is missing for $($extensionRecord.id): $extensionAssetPath"
+        }
+    }
+}
 
 foreach ($requiredFile in @(
     (Join-Path $userSource "settings.json"),
@@ -162,7 +194,7 @@ else {
     }
 }
 
-if (-not (Get-Command "curl.exe" -ErrorAction SilentlyContinue)) {
+if (-not $OfflineRoot -and -not (Get-Command "curl.exe" -ErrorAction SilentlyContinue)) {
     $missingComponents.Add("curl.exe (required for verified clangd and VSIX downloads; normally included with Windows 10/11).")
 }
 
@@ -210,26 +242,36 @@ if (
 }
 
 if (-not $clangdIsValid) {
-    $curlCommand = Get-Command "curl.exe" -ErrorAction SilentlyContinue
-    if (-not $curlCommand) {
-        throw "curl.exe was not found. It is required to download the pinned clangd release."
-    }
-
     $temporaryRoot = Join-Path $env:TEMP ("vscode-settings-clangd-" + [guid]::NewGuid().ToString("N"))
-    $archivePath = Join-Path $temporaryRoot "clangd-windows-$clangdVersion.zip"
     $extractPath = Join-Path $temporaryRoot "extracted"
     New-Item -ItemType Directory -Path $temporaryRoot -Force | Out-Null
 
     try {
-        Write-Host "Downloading official clangd $clangdVersion..."
-        & $curlCommand.Source -fL --retry 2 --connect-timeout 20 --max-time 900 -o $archivePath $clangdArchiveUrl
-        if ($LASTEXITCODE -ne 0) {
-            throw "clangd download failed with curl exit code $LASTEXITCODE."
+        if ($OfflineRoot) {
+            $archivePath = $offlineClangdArchivePath
+            $actualSha256 = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
+            if (-not [string]::Equals($actualSha256, $clangdArchiveSha256, [StringComparison]::OrdinalIgnoreCase) -or
+                -not [string]::Equals($actualSha256, [string]$offlineManifestData.clangd.sha256, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Offline clangd archive SHA-256 verification failed."
+            }
+            Write-Host "Using local clangd archive from the offline kit."
         }
+        else {
+            $curlCommand = Get-Command "curl.exe" -ErrorAction SilentlyContinue
+            if (-not $curlCommand) {
+                throw "curl.exe was not found. It is required to download the pinned clangd release."
+            }
+            $archivePath = Join-Path $temporaryRoot "clangd-windows-$clangdVersion.zip"
+            Write-Host "Downloading official clangd $clangdVersion..."
+            & $curlCommand.Source -fL --retry 2 --connect-timeout 20 --max-time 900 -o $archivePath $clangdArchiveUrl
+            if ($LASTEXITCODE -ne 0) {
+                throw "clangd download failed with curl exit code $LASTEXITCODE."
+            }
 
-        $actualSha256 = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
-        if (-not [string]::Equals($actualSha256, $clangdArchiveSha256, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "clangd archive SHA-256 mismatch. Expected $clangdArchiveSha256, received $actualSha256."
+            $actualSha256 = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
+            if (-not [string]::Equals($actualSha256, $clangdArchiveSha256, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "clangd archive SHA-256 mismatch. Expected $clangdArchiveSha256, received $actualSha256."
+            }
         }
 
         Expand-Archive -LiteralPath $archivePath -DestinationPath $extractPath -Force
@@ -322,6 +364,54 @@ if ($InstallExtensions) {
         $extensionPublisher = $null
         $extensionName = $null
         $extensionVersion = $null
+
+        if ($OfflineRoot) {
+            $offlineRecord = $offlineExtensionMap[$extensionId.ToLowerInvariant()]
+            if (-not $offlineRecord) {
+                throw "Offline kit does not contain a package for required extension: $extensionId"
+            }
+
+            $offlineVsixPath = Join-Path $OfflineRoot ($offlineRecord.file.Replace('/', '\'))
+            $offlineVsixHash = (Get-FileHash -LiteralPath $offlineVsixPath -Algorithm SHA256).Hash
+            if (-not [string]::Equals($offlineVsixHash, [string]$offlineRecord.sha256, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Offline VSIX SHA-256 mismatch: $extensionId"
+            }
+
+            if ($installedExtensionVersions[$extensionId.ToLowerInvariant()] -eq [string]$offlineRecord.version) {
+                Write-Host "Offline extension already installed: $extensionId@$($offlineRecord.version)"
+                continue
+            }
+
+            $offlineArchive = [System.IO.Compression.ZipFile]::OpenRead($offlineVsixPath)
+            try {
+                $offlinePackageEntry = $offlineArchive.GetEntry("extension/package.json")
+                if (-not $offlinePackageEntry) {
+                    throw "Offline VSIX is missing extension/package.json: $extensionId"
+                }
+                $offlineReader = New-Object System.IO.StreamReader($offlinePackageEntry.Open())
+                try {
+                    $offlinePackage = $offlineReader.ReadToEnd() | ConvertFrom-Json
+                }
+                finally {
+                    $offlineReader.Dispose()
+                }
+                $offlinePackageId = "$($offlinePackage.publisher).$($offlinePackage.name)"
+                if ($offlinePackageId -ine $extensionId -or [string]$offlinePackage.version -ne [string]$offlineRecord.version) {
+                    throw "Offline VSIX identity/version mismatch for $extensionId."
+                }
+            }
+            finally {
+                $offlineArchive.Dispose()
+            }
+
+            Write-Host "Installing offline extension: $extensionId@$($offlineRecord.version)"
+            & $codeCommandPath --install-extension $offlineVsixPath --force
+            if ($LASTEXITCODE -ne 0) {
+                throw "VS Code failed to install offline extension $extensionId (exit code $LASTEXITCODE)."
+            }
+            $installedExtensionVersions[$extensionId.ToLowerInvariant()] = [string]$offlineRecord.version
+            continue
+        }
 
         # Pin the two essential C++ extensions; install them from a locally validated VSIX.
         if ($extensionId -eq "llvm-vs-code-extensions.vscode-clangd") {
@@ -474,12 +564,21 @@ if ($InstallExtensions) {
         }
     }
 
-    foreach ($requiredExtension in @{
-        "llvm-vs-code-extensions.vscode-clangd" = "0.6.0"
-        "ms-vscode.cpptools" = "1.35.6"
-    }.GetEnumerator()) {
-        if ($verifiedMap[$requiredExtension.Key] -ne $requiredExtension.Value) {
-            throw "Required extension verification failed: $($requiredExtension.Key)@$($requiredExtension.Value). Active VS Code settings have not been changed."
+    if ($OfflineRoot) {
+        foreach ($requiredExtension in $offlineManifestData.extensions) {
+            if ($verifiedMap[$requiredExtension.id.ToLowerInvariant()] -ne [string]$requiredExtension.version) {
+                throw "Offline extension verification failed: $($requiredExtension.id)@$($requiredExtension.version). Active VS Code settings have not been changed."
+            }
+        }
+    }
+    else {
+        foreach ($requiredExtension in @{
+            "llvm-vs-code-extensions.vscode-clangd" = "0.6.0"
+            "ms-vscode.cpptools" = "1.35.6"
+        }.GetEnumerator()) {
+            if ($verifiedMap[$requiredExtension.Key] -ne $requiredExtension.Value) {
+                throw "Required extension verification failed: $($requiredExtension.Key)@$($requiredExtension.Value). Active VS Code settings have not been changed."
+            }
         }
     }
 
