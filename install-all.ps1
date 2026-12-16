@@ -538,8 +538,12 @@ function Install-VisualStudioBuildTools {
 }
 function Get-LocalRepository {
     if (Test-Path -LiteralPath (Join-Path $localRepository ".git") -PathType Container) {
-        $currentBranch = (& git.exe -C $localRepository branch --show-current 2>$null | Select-Object -First 1)
+        # Capture the complete native output before inspecting it. Do not pipe
+        # git into Select-Object -First 1: early pipeline termination can close
+        # the native stdout pipe and produce exit code -1.
+        $branchOutput = @(& git.exe -C $localRepository branch --show-current 2>$null)
         $branchExitCode = $LASTEXITCODE
+        $currentBranch = ($branchOutput -join [Environment]::NewLine).Trim()
         if ($branchExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($currentBranch)) {
             throw "Could not read the branch of the existing configuration repository: $localRepository (git exit code $branchExitCode)"
         }
