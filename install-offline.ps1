@@ -7,17 +7,6 @@ $kitRoot = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 $manifestPath = Join-Path $kitRoot "offline-manifest.json"
 $payloadRoot = Join-Path $kitRoot "payload"
 
-function Start-ElevatedSelf {
-    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
-    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        Write-Host "Administrator permission is required for Visual Studio Build Tools. Confirm the UAC prompt." -ForegroundColor Yellow
-        $arguments = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $PSCommandPath
-        $process = Start-Process -FilePath "powershell.exe" -ArgumentList $arguments -Verb RunAs -Wait -PassThru
-        exit $process.ExitCode
-    }
-}
-
 function Get-OfflineFile {
     param([Parameter(Mandatory = $true)][string]$RelativePath)
 
@@ -136,8 +125,6 @@ function Assert-ValidSignature {
 }
 
 try {
-    Start-ElevatedSelf
-
     Write-Host "=== MosPolytech offline installation ===" -ForegroundColor Cyan
     if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
         throw "offline-manifest.json is missing. Run Prepare-OfflineKit.ps1 on an internet-connected computer first."
@@ -170,15 +157,47 @@ try {
     # Install Git for Windows from the local installer if Git Bash is absent.
     if (-not (Find-GitBash)) {
         Write-Host "Installing Git for Windows..." -ForegroundColor Cyan
-        $gitArguments = @(
-            "/VERYSILENT", "/NORESTART", "/NOCANCEL", "/SP-",
-            '/COMPONENTS=icons,ext\reg\shellhere,assoc,assoc_sh',
-            "/o:PathOption=Cmd",
-            "/o:BashTerminalOption=ConHost"
-        )
-        $process = Start-Process -FilePath $gitInstaller -ArgumentList $gitArguments -Wait -PassThru
-        if ($process.ExitCode -ne 0) {
-            throw "Git for Windows installer failed with exit code $($process.ExitCode)."
+        $gitOptionsPath = Join-Path $env:TEMP ("mospolytech-git-options-" + [guid]::NewGuid().ToString("N") + ".inf")
+        $gitOptions = @"
+[Setup]
+Lang=default
+Dir=C:\Program Files\Git
+Group=Git
+NoIcons=0
+SetupType=default
+Components=gitlfs,assoc,assoc_sh
+Tasks=
+EditorOption=VIM
+CustomEditorPath=
+DefaultBranchOption=main
+PathOption=Cmd
+SSHOption=OpenSSH
+TortoiseOption=false
+CURLOption=WinSSL
+CRLFOption=CRLFCommitAsIs
+BashTerminalOption=MinTTY
+GitPullBehaviorOption=Merge
+UseCredentialManager=Enabled
+PerformanceTweaksFSCache=Enabled
+EnableSymlinks=Disabled
+EnablePseudoConsoleSupport=Disabled
+EnableFSMonitor=Disabled
+"@
+        try {
+            Set-Content -LiteralPath $gitOptionsPath -Value $gitOptions -Encoding ASCII
+            $gitArguments = @(
+                "/VERYSILENT", "/NORESTART", "/NOCANCEL", "/SP-",
+                "/LOADINF=$gitOptionsPath"
+            )
+            $process = Start-Process -FilePath $gitInstaller -ArgumentList $gitArguments -Wait -PassThru
+            if ($process.ExitCode -ne 0) {
+                throw "Git for Windows installer failed with exit code $($process.ExitCode)."
+            }
+        }
+        finally {
+            if (Test-Path -LiteralPath $gitOptionsPath) {
+                Remove-Item -LiteralPath $gitOptionsPath -Force
+            }
         }
     }
     if (-not (Find-GitBash)) {
@@ -202,8 +221,9 @@ try {
     # source-layout path for future maintenance, so do not install directly from USB.
     $completeBuildToolsPath = Get-CompleteBuildToolsPath
     if (-not $completeBuildToolsPath) {
-        $programData = [Environment]::GetFolderPath("CommonApplicationData")
-        $localLayout = Join-Path $programData "MosPolytech\BuildToolsLayout"
+        # Keep the layout at a stable per-user path. Visual Studio records this
+        # location and expects it to remain available for future component changes.
+        $localLayout = Join-Path $env:LOCALAPPDATA "MosPolytech\BuildToolsLayout"
         $localLayoutExe = Join-Path $localLayout "vs_BuildTools.exe"
 
         if (-not (Test-Path -LiteralPath $localLayoutExe -PathType Leaf)) {
@@ -245,8 +265,9 @@ try {
         if ($buildToolsExitCode -notin @(0, 3010)) {
             throw "Visual Studio Build Tools installation failed with exit code $buildToolsExitCode."
         }
-        if ($buildToolsExitCode -eq 3010) {
-            Write-Warning "Build Tools requests a Windows restart. Continuing with configuration; restart Windows after setup."
+        if ($buildToolsExitCode -in @(3010, 1641)) {
+            Write-Warning "Build Tools installed successfully but requires a Windows restart. Restart Windows, then run install.bat again to finish VS Code configuration."
+            exit 3010
         }
 
         $completeBuildToolsPath = Get-CompleteBuildToolsPath
