@@ -687,28 +687,49 @@ if ($InstallExtensions) {
 
                 if ($extensionId -eq "ms-vscode.cpptools") {
                     $installedExtensionsRoot = Join-Path $HOME ".vscode\extensions"
-                    $expectedCppToolsDirectory = Join-Path $installedExtensionsRoot "ms-vscode.cpptools-$extensionVersion-$expectedTargetPlatform"
-                    $expectedCppToolsPackage = Join-Path $expectedCppToolsDirectory "package.json"
-                    $expectedCppToolsManifest = Join-Path $expectedCppToolsDirectory ".vsixmanifest"
-                    $expectedCppToolsMarker = Join-Path $expectedCppToolsDirectory ".mospolytech-win32-x64-verified"
+                    $installedExtensionsRegistry = Join-Path $installedExtensionsRoot "extensions.json"
+                    $expectedCppToolsMarker = $null
+                    $extensionIsCurrent = $false
 
-                    # Require the marker written only after this installer has deployed the
-                    # SHA-256-verified Windows x64 release asset. This triggers one repair
-                    # for machines that already have a same-version but mismatched package.
-                    $extensionIsCurrent = (
-                        (Test-Path -LiteralPath $expectedCppToolsPackage -PathType Leaf) -and
-                        (Test-Path -LiteralPath $expectedCppToolsManifest -PathType Leaf) -and
-                        (Test-Path -LiteralPath $expectedCppToolsMarker -PathType Leaf)
-                    )
+                    # VS Code records its installed target platform in extensions.json.
+                    # Folder names are implementation details and may omit the platform suffix.
+                    if (Test-Path -LiteralPath $installedExtensionsRegistry -PathType Leaf) {
+                        $registryEntries = @(Get-Content -LiteralPath $installedExtensionsRegistry -Raw | ConvertFrom-Json)
+                        $registeredCppTools = $registryEntries |
+                            Where-Object {
+                                $_.identifier.id -ieq "ms-vscode.cpptools" -and
+                                [string]$_.version -eq $extensionVersion -and
+                                [string]$_.metadata.targetPlatform -eq $expectedTargetPlatform
+                            } |
+                            Select-Object -First 1
 
-                    if ($extensionIsCurrent) {
-                        $installedCppToolsPackage = Get-Content -LiteralPath $expectedCppToolsPackage -Raw | ConvertFrom-Json
-                        $extensionIsCurrent = (
-                            $installedCppToolsPackage.publisher -eq "ms-vscode" -and
-                            $installedCppToolsPackage.name -eq "cpptools" -and
-                            $installedCppToolsPackage.version -eq $extensionVersion
-                        )
+                        if ($registeredCppTools) {
+                            $registeredRelativeLocation = [string]$registeredCppTools.relativeLocation
+                            if (-not [string]::IsNullOrWhiteSpace($registeredRelativeLocation)) {
+                                $registeredCppToolsDirectory = Join-Path $installedExtensionsRoot $registeredRelativeLocation
+                            }
+                            else {
+                                $registeredCppToolsDirectory = [string]$registeredCppTools.location.fsPath
+                            }
+
+                            if (-not [string]::IsNullOrWhiteSpace($registeredCppToolsDirectory)) {
+                                $registeredCppToolsPackagePath = Join-Path $registeredCppToolsDirectory "package.json"
+                                $expectedCppToolsMarker = Join-Path $registeredCppToolsDirectory ".mospolytech-win32-x64-verified"
+
+                                if (Test-Path -LiteralPath $registeredCppToolsPackagePath -PathType Leaf) {
+                                    $installedCppToolsPackage = Get-Content -LiteralPath $registeredCppToolsPackagePath -Raw | ConvertFrom-Json
+                                    $extensionIsCurrent = (
+                                        $installedCppToolsPackage.publisher -eq "ms-vscode" -and
+                                        $installedCppToolsPackage.name -eq "cpptools" -and
+                                        $installedCppToolsPackage.version -eq $extensionVersion -and
+                                        (Test-Path -LiteralPath $expectedCppToolsMarker -PathType Leaf)
+                                    )
+                                }
+                            }
+                        }
                     }
+
+                    # Without a verified registry record and marker, repair the installation.
                 }
 
                 if ($extensionIsCurrent) {
@@ -861,12 +882,53 @@ if ($InstallExtensions) {
 
             if ($extensionId -eq "ms-vscode.cpptools") {
                 $installedCppToolsRoot = Join-Path $HOME ".vscode\extensions"
-                $installedCppToolsTarget = Join-Path $installedCppToolsRoot "ms-vscode.cpptools-$extensionVersion-$expectedTargetPlatform"
-                if (-not (Test-Path -LiteralPath (Join-Path $installedCppToolsTarget ".vsixmanifest") -PathType Leaf)) {
-                    throw "VS Code did not install the expected $expectedTargetPlatform C/C++ extension package. Check for an alternate VS Code extensions directory."
+                $installedExtensionsRegistry = Join-Path $installedCppToolsRoot "extensions.json"
+
+                if (-not (Test-Path -LiteralPath $installedExtensionsRegistry -PathType Leaf)) {
+                    throw "VS Code installed C/C++ but did not create its extensions.json registry: $installedExtensionsRegistry"
                 }
-                Write-Host "Verified installed Microsoft C/C++ target platform: $expectedTargetPlatform"
-                Set-Content -LiteralPath (Join-Path $installedCppToolsTarget ".mospolytech-win32-x64-verified") -Value "ms-vscode.cpptools@$extensionVersion $expectedTargetPlatform" -Encoding ASCII
+
+                $registryEntries = @(Get-Content -LiteralPath $installedExtensionsRegistry -Raw | ConvertFrom-Json)
+                $registeredCppTools = $registryEntries |
+                    Where-Object {
+                        $_.identifier.id -ieq "ms-vscode.cpptools" -and
+                        [string]$_.version -eq $extensionVersion
+                    } |
+                    Select-Object -First 1
+
+                if (-not $registeredCppTools) {
+                    throw "VS Code CLI reported C/C++ installed, but the extension is missing from its registry."
+                }
+
+                $installedTargetPlatform = [string]$registeredCppTools.metadata.targetPlatform
+                if ($installedTargetPlatform -ne $expectedTargetPlatform) {
+                    throw "VS Code registered Microsoft C/C++ for '$installedTargetPlatform', expected '$expectedTargetPlatform'."
+                }
+
+                $registeredRelativeLocation = [string]$registeredCppTools.relativeLocation
+                if (-not [string]::IsNullOrWhiteSpace($registeredRelativeLocation)) {
+                    $installedCppToolsTarget = Join-Path $installedCppToolsRoot $registeredRelativeLocation
+                }
+                else {
+                    $installedCppToolsTarget = [string]$registeredCppTools.location.fsPath
+                }
+
+                $installedCppToolsPackagePath = Join-Path $installedCppToolsTarget "package.json"
+                if (-not (Test-Path -LiteralPath $installedCppToolsPackagePath -PathType Leaf)) {
+                    throw "The registered Microsoft C/C++ extension folder is missing package.json: $installedCppToolsTarget"
+                }
+
+                $installedCppToolsPackage = Get-Content -LiteralPath $installedCppToolsPackagePath -Raw | ConvertFrom-Json
+                if (
+                    $installedCppToolsPackage.publisher -ne "ms-vscode" -or
+                    $installedCppToolsPackage.name -ne "cpptools" -or
+                    $installedCppToolsPackage.version -ne $extensionVersion
+                ) {
+                    throw "The installed Microsoft C/C++ package identity/version is incorrect."
+                }
+
+                Write-Host "Verified installed Microsoft C/C++ target platform: $installedTargetPlatform"
+                Set-Content -LiteralPath (Join-Path $installedCppToolsTarget ".mospolytech-win32-x64-verified") -Value "ms-vscode.cpptools@$extensionVersion $installedTargetPlatform" -Encoding ASCII
             }
         }
         finally {
