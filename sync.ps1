@@ -92,16 +92,33 @@ $vswherePath = $vswhereCandidates | Where-Object {
 
 $buildToolsPath = $null
 if (-not $vswherePath) {
-    $missingComponents.Add("Visual Studio Build Tools Installer (vswhere.exe) was not found.")
-    $missingComponents.Add("Visual Studio Build Tools with the MSVC x64/x86 C++ build tools component.")
+    $missingComponents.Add("Visual Studio Installer (vswhere.exe) was not found.")
+    $missingComponents.Add("A Visual Studio C++ instance with the MSVC x64/x86 build tools component was not found.")
 }
 else {
-    $detectedPath = (& $vswherePath -latest -products Microsoft.VisualStudio.Product.BuildTools  -property installationPath 2>$null | Select-Object -First 1)
-    if (-not [string]::IsNullOrWhiteSpace($detectedPath)) {
-        $buildToolsPath = $detectedPath.Trim()
+    # Search all Visual Studio editions (Community, Professional, Enterprise, and Build Tools).
+    # The required C++ component filter prevents selecting an instance without MSVC.
+    $detectedPaths = @(& $vswherePath -all -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null)
+
+    foreach ($detectedPath in $detectedPaths) {
+        if ([string]::IsNullOrWhiteSpace($detectedPath)) { continue }
+        $candidateRoot = $detectedPath.Trim()
+        $candidateVsDevCmd = Join-Path $candidateRoot "Common7\Tools\VsDevCmd.bat"
+        $candidateCMake = Join-Path $candidateRoot "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+        $candidateNinja = Join-Path $candidateRoot "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
+        $candidateMsvc = Join-Path $candidateRoot "VC\Tools\MSVC"
+
+        if ((Test-Path -LiteralPath $candidateVsDevCmd -PathType Leaf) -and
+            (Test-Path -LiteralPath $candidateCMake -PathType Leaf) -and
+            (Test-Path -LiteralPath $candidateNinja -PathType Leaf) -and
+            (Test-Path -LiteralPath $candidateMsvc -PathType Container)) {
+            $buildToolsPath = $candidateRoot
+            break
+        }
     }
-    else {
-        $missingComponents.Add("Visual Studio Build Tools with the MSVC x64/x86 C++ build tools component.")
+
+    if (-not $buildToolsPath) {
+        $missingComponents.Add("A Visual Studio instance with MSVC x64/x86, CMake and Ninja was not found. Run install-all.ps1 to install or add the required C++ components.")
     }
 }
 
@@ -204,11 +221,7 @@ if ($missingComponents.Count -gt 0) {
 Required C++ build components are missing or incomplete:
 $missingText
 
-Install or modify 'Visual Studio Build Tools' in Visual Studio Installer.
-Select the C++ build tools workload and ensure that MSVC x64/x86 build tools,
-a Windows 10/11 SDK, and 'C++ CMake tools for Windows' are selected.
-The setup script does not install these components. After installing them,
-run .\setup.ps1 again.
+Run install-all.ps1 to install or add the C++ build tools workload, MSVC x64/x86, a Windows 10/11 SDK, and C++ CMake tools to an existing Visual Studio installation (or install standalone Build Tools when Visual Studio is absent). Then rerun setup.ps1.
 "@
     throw $message
 }
