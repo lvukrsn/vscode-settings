@@ -277,7 +277,7 @@ if ($syncParameters.ContainsKey("WorkspacePath")) {
     # Create a per-user shortcut that always opens the actual project root,
     # rather than its parent folder (for example, source\repos).
     try {
-        $desktopPath = [Environment]::GetFolderPath("DesktopDirectory")
+        $desktopPath = [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
         if ([string]::IsNullOrWhiteSpace($desktopPath)) {
             $desktopPath = Join-Path $HOME "Desktop"
         }
