@@ -434,8 +434,15 @@ if (
     (Test-Path -LiteralPath $clangdExe -PathType Leaf) -and
     (Test-Path -LiteralPath $clangdBuiltinIncludes -PathType Container)
 ) {
-    $installedClangdVersion = (& $clangdExe --version 2>&1 | Select-Object -First 1)
-    $clangdIsValid = ($installedClangdVersion -match "clangd version $([regex]::Escape($clangdVersion))(\s|$)")
+    # Capture the full native output; Select-Object -First 1 on a live
+    # native pipeline can close stdout early and distort the process exit code.
+    $installedClangdVersionOutput = @(& $clangdExe --version 2>&1)
+    $installedClangdVersionExitCode = $LASTEXITCODE
+    $installedClangdVersion = ($installedClangdVersionOutput | Select-Object -First 1)
+    $clangdIsValid = (
+        $installedClangdVersionExitCode -eq 0 -and
+        $installedClangdVersion -match "clangd version $([regex]::Escape($clangdVersion))(\s|$)"
+    )
 }
 
 if (-not $clangdIsValid) {
@@ -507,8 +514,11 @@ if (
     throw "clangd installation is incomplete: expected clangd.exe and builtin headers under $clangdInstallRoot"
 }
 
-$clangdVersionOutput = (& $clangdExe --version 2>&1 | Select-Object -First 1)
-if ($clangdVersionOutput -notmatch "clangd version $([regex]::Escape($clangdVersion))(\s|$)") {
+$clangdVersionOutputLines = @(& $clangdExe --version 2>&1)
+$clangdVersionExitCode = $LASTEXITCODE
+$clangdVersionOutput = ($clangdVersionOutputLines | Select-Object -First 1)
+if ($clangdVersionExitCode -ne 0 -or
+    $clangdVersionOutput -notmatch "clangd version $([regex]::Escape($clangdVersion))(\s|$)") {
     throw "Unexpected clangd binary version: $clangdVersionOutput"
 }
 
@@ -844,8 +854,10 @@ if (-not $gitBashPath -and $gitCommand -and $gitCommand.Source) {
     }
 
     if (-not $gitBashPath) {
-        $execPath = (& $gitPath --exec-path 2>$null | Select-Object -First 1)
-        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($execPath)) {
+        $execPathOutput = @(& $gitPath --exec-path 2>$null)
+        $execPathExitCode = $LASTEXITCODE
+        $execPath = ($execPathOutput -join [Environment]::NewLine).Trim()
+        if ($execPathExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($execPath)) {
             $gitRoot = $execPath.Trim()
             for ($level = 0; $level -lt 3; $level++) {
                 $gitRoot = Split-Path -Parent $gitRoot
