@@ -123,8 +123,12 @@ if (-not [Environment]::Is64BitOperatingSystem) {
     throw "This setup supports Windows 10/11 x64 only."
 }
 
-if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+if ([Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
     throw "This setup supports Windows only."
+}
+
+if ([Environment]::OSVersion.Version.Major -lt 10) {
+    throw "This setup supports Windows 10/11 only."
 }
 
 $codeCliPath = Get-VSCodeCliPath
