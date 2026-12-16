@@ -6,6 +6,7 @@ $repoRoot = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 $scratchRoot = Join-Path $env:TEMP ('MosPolytech-OfflineKit-Verification-' + [guid]::NewGuid().ToString('N'))
 $passed = 0
 $failed = 0
+$verificationSucceeded = $false
 $failures = [System.Collections.Generic.List[string]]::new()
 
 function Pass([string]$Message) {
@@ -113,6 +114,7 @@ try {
     }
     if ($failed -gt 0) { throw ($failed.ToString() + ' check(s) failed.') }
     Write-Host ('VERIFICATION PASSED: ' + $passed + ' checks.') -ForegroundColor Green
+    $script:verificationSucceeded = $true
 }
 catch {
     Write-Host ('VERIFICATION FAILED: ' + $_.Exception.Message) -ForegroundColor Red
@@ -124,7 +126,7 @@ finally {
         Remove-Item -LiteralPath $scratchRoot -Recurse -Force -ErrorAction SilentlyContinue
         Write-Host ('Removed temporary verification files: ' + $scratchRoot) -ForegroundColor DarkGray
     }
-    if ($DeleteTestKit -and $KitPath) {
+    if ($DeleteTestKit -and $KitPath -and $script:verificationSucceeded) {
         $kitFull = [IO.Path]::GetFullPath($KitPath).TrimEnd('\')
         if (Test-Path -LiteralPath $kitFull) {
             Remove-Item -LiteralPath $kitFull -Recurse -Force
