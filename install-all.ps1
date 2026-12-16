@@ -564,38 +564,48 @@ try {
         throw "Git was installed but git.exe is not available in PATH. Reopen PowerShell and run install-all.ps1 again."
     }
 
-    # Git for Windows ships curl.exe in its own runtime directories. Add those
-    # directories to this process PATH so Windows 10 hosts without system curl work.
-    $gitBashPath = Get-GitBashPath
-    if ($gitBashPath) {
-        $gitBashDirectory = Split-Path -Parent $gitBashPath
-        $gitRoot = Split-Path -Parent $gitBashDirectory
-        if ((Split-Path -Leaf $gitRoot) -ieq "usr") {
-            $gitRoot = Split-Path -Parent $gitRoot
-        }
-
-        $gitRuntimeDirectories = @(
-            (Join-Path $gitRoot "cmd"),
-            (Join-Path $gitRoot "bin"),
-            (Join-Path $gitRoot "mingw64\bin"),
-            (Join-Path $gitRoot "usr\bin")
-        )
-
-        $env:Path = (@($gitRuntimeDirectories + @($env:Path -split ";") | Where-Object {
-            $_ -and (Test-Path -LiteralPath $_ -PathType Container)
-        } | Select-Object -Unique) -join ";")
-    }
-
+    # Resolve curl.exe without adding Git's private runtime directories to PATH.
+    # Git for Windows 2.56+ moved its MINGW64 runtime to UCRT64.
+    $curlExePath = $null
     $curlCommand = Get-Command "curl.exe" -ErrorAction SilentlyContinue
-    if (-not $curlCommand -or -not $curlCommand.Source) {
-        throw "curl.exe was not found in Windows or the Git for Windows installation. Git installation succeeded, but its curl runtime is unavailable."
+    if ($curlCommand -and $curlCommand.Source -and (Test-Path -LiteralPath $curlCommand.Source -PathType Leaf)) {
+        $curlExePath = (Resolve-Path -LiteralPath $curlCommand.Source).Path
     }
 
-    $curlVersionOutput = & $curlCommand.Source --version 2>&1 | Select-Object -First 1
-    if ($LASTEXITCODE -ne 0) {
-        throw "The detected curl.exe could not start: $($curlCommand.Source)"
+    if (-not $curlExePath) {
+        $gitBashPath = Get-GitBashPath
+        if ($gitBashPath) {
+            $gitBashDirectory = Split-Path -Parent $gitBashPath
+            $gitRoot = Split-Path -Parent $gitBashDirectory
+            if ((Split-Path -Leaf $gitRoot) -ieq "usr") {
+                $gitRoot = Split-Path -Parent $gitRoot
+            }
+
+            foreach ($relativePath in @(
+                "ucrt64\bin\curl.exe",
+                "mingw64\bin\curl.exe",
+                "usr\bin\curl.exe",
+                "bin\curl.exe"
+            )) {
+                $candidate = Join-Path $gitRoot $relativePath
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                    $curlExePath = (Resolve-Path -LiteralPath $candidate).Path
+                    break
+                }
+            }
+        }
     }
-    Write-Host "Detected download tool: $curlVersionOutput ($($curlCommand.Source))" -ForegroundColor Green
+
+    if (-not $curlExePath) {
+        throw "curl.exe was not found in Windows or the Git for Windows runtime directories. Git installation succeeded, but its bundled curl could not be located."
+    }
+
+    $env:MOSPOLYTECH_CURL_PATH = $curlExePath
+    $curlVersionOutput = & $curlExePath --version 2>&1 | Select-Object -First 1
+    if ($LASTEXITCODE -ne 0) {
+        throw "The detected curl.exe could not start: $curlExePath"
+    }
+    Write-Host "Detected download tool: $curlVersionOutput ($curlExePath)" -ForegroundColor Green
 
     $resolvedRepository = Get-LocalRepository
 
