@@ -454,6 +454,26 @@ function Get-LocalRepository {
         if ($currentBranch.Trim() -ne $repositoryBranch) {
             throw "A repository already exists at $localRepository on branch '$currentBranch'. Expected '$repositoryBranch'. Move it or choose another directory."
         }
+
+        $workingTreeChanges = @(& git.exe -C $localRepository status --porcelain 2>$null)
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not inspect the existing configuration repository: $localRepository"
+        }
+        if ($workingTreeChanges.Count -gt 0) {
+            throw "The existing configuration repository has local changes. Commit or move them before rerunning the installer: $localRepository"
+        }
+
+        Write-Stage "Updating the existing public configuration repository"
+        & git.exe -C $localRepository fetch --depth 1 origin $repositoryBranch
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not fetch the latest public configuration branch: $repositoryBranch"
+        }
+
+        & git.exe -C $localRepository reset --hard ("origin/" + $repositoryBranch)
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not update the existing configuration repository to origin/$repositoryBranch"
+        }
+
         return $localRepository
     }
 
