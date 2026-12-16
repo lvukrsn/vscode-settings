@@ -243,6 +243,14 @@ foreach ($extensionId in $extensionIds) {
         throw "Required extension is not installed on the kit-building computer: $extensionId. Install it first, then rerun this script."
     }
 
+    $pinnedVersions = @{
+        "llvm-vs-code-extensions.vscode-clangd" = "0.6.0"
+        "ms-vscode.cpptools" = "1.35.6"
+    }
+    if ($pinnedVersions.ContainsKey($key) -and $version -ne $pinnedVersions[$key]) {
+        throw "The extension $extensionId must be installed at pinned version $($pinnedVersions[$key]) before building the offline kit. Found: $version"
+    }
+
     $separator = $extensionId.IndexOf(".")
     if ($separator -le 0 -or $separator -eq ($extensionId.Length - 1)) {
         throw "Invalid extension ID in extensions.txt: $extensionId"
