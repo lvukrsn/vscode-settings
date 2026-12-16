@@ -158,9 +158,9 @@ if (-not $compilerCommand -or -not $compilerCommand.Source) {
 }
 
 $outputExe = Join-Path $sourceDirectory ($baseName + ".exe")
+$outputPdb = Join-Path $sourceDirectory ($baseName + ".pdb")
 $tempObjectDirectory = Join-Path $env:TEMP ("MosPolytech-ActiveCpp-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tempObjectDirectory -Force | Out-Null
-$outputPdb = Join-Path $tempObjectDirectory ($baseName + ".pdb")
 
 $compilerArguments = @(
     "/nologo",
