@@ -314,7 +314,7 @@ else {
 }
 
 if (-not $OfflineRoot -and -not $PreflightOnly -and -not $curlExePath) {
-    $missingComponents.Add("curl.exe was not found in Windows or the Git for Windows runtime directories (mingw64\\bin or usr\\bin).")
+    $missingComponents.Add("curl.exe was not found in Windows or the Git for Windows runtime directories (ucrt64\\bin, mingw64\\bin, or usr\\bin).")
 }
 
 if ($missingComponents.Count -gt 0) {
