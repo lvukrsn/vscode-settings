@@ -134,7 +134,7 @@ The recommended `install-all.ps1` command detects an existing Visual Studio edit
 - **clangd 23.1.0** provides completion, signature help, navigation, live diagnostics, background indexing, and Quick Fix actions. On Windows, it starts through the generated MSVC launcher, which initializes the selected Build Tools environment and makes MSVC standard library headers available.
 - In a CMake workspace, the root project uses C++20 and the independent SeaBattle project uses C++17; clangd uses the nearest `build/compile_commands.json`. In a generic workspace, F5 compiles all C++ source files and local `.lib` files beside the active `.cpp`; place each independent lab in its own folder.
 - **Microsoft C/C++** remains installed for the native Windows debugger (`cppvsdbg`). Its IntelliSense engine and diagnostics are disabled in this workspace so clangd is the only C++ language server.
-- CMake automatic configure-on-open/edit is disabled. The shared build launcher owns configuration and preserves a build directory if its toolchain marker does not match.
+- CMake automatic configure-on-open/edit is disabled in CMake workspaces. The CMake build launcher owns project configuration and preserves a build directory if its toolchain marker does not match.
 
 ## Build and run
 
