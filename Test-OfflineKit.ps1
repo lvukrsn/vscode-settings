@@ -21,7 +21,7 @@ function Fail([string]$Message) {
 
 try {
     Write-Host '=== MosPolytech OfflineKit consolidated verification ===' -ForegroundColor Cyan
-    $required = @('setup.ps1','sync.ps1','Prepare-OfflineKit.ps1','install-offline.ps1','install.bat','extensions.txt','README.md','user/settings.json','user/keybindings.json','workspace/settings.json','workspace/c_cpp_properties.json','workspace/build-msvc.bat','workspace/build-msvc.ps1')
+    $required = @('setup.ps1','sync.ps1','Prepare-OfflineKit.ps1','Test-OfflineKit.ps1','install-offline.ps1','install.bat','extensions.txt','README.md','user/settings.json','user/keybindings.json','workspace/settings.json','workspace/c_cpp_properties.json','workspace/build-msvc.bat','workspace/build-msvc.ps1')
     foreach ($relative in $required) {
         if (Test-Path -LiteralPath (Join-Path $repoRoot $relative)) { Pass ('Repository file: ' + $relative) }
         else { Fail ('Repository file missing: ' + $relative) }
@@ -58,6 +58,24 @@ try {
     foreach ($component in $components) {
         if ($builder.Contains($component) -and $installer.Contains($component)) { Pass ('Build Tools component: ' + $component) }
         else { Fail ('Build Tools component is inconsistent: ' + $component) }
+    }
+
+    $forbiddenOfflineNetworkTokens = @('https://','http://','Invoke-WebRequest','Invoke-RestMethod','curl.exe','winget')
+    foreach ($token in $forbiddenOfflineNetworkTokens) {
+        if ($installer.Contains($token)) { Fail ('Offline installer contains a network dependency: ' + $token) }
+    }
+    if ($installer.Contains('https://') -or $installer.Contains('Invoke-WebRequest') -or $installer.Contains('Invoke-RestMethod') -or $installer.Contains('curl.exe') -or $installer.Contains('winget')) {
+        Fail 'Offline installation script must not use web downloads or package managers.'
+    }
+    else {
+        Pass 'Offline installer has no direct network/package-manager dependency'
+    }
+
+    $gitDiff = Get-Command 'git.exe' -ErrorAction SilentlyContinue
+    if ($gitDiff -and (Test-Path -LiteralPath (Join-Path $repoRoot '.git'))) {
+        & $gitDiff.Source -C $repoRoot diff --check
+        if ($LASTEXITCODE -eq 0) { Pass 'git diff --check' }
+        else { Fail 'git diff --check' }
     }
 
     if ($KitPath) {
