@@ -472,7 +472,7 @@ if ($InstallExtensions) {
     }
 }
 
-Write-Host "Done. Restart VS Code or run 'Developer: Reload Window' to reload the configuration."
+Write-Host "Required extension installation stage completed." -ForegroundColor Green
 
 if ($InstallExtensions) {
     $verifiedExtensions = @(& $codeCommandPath --list-extensions --show-versions 2>$null)
