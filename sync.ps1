@@ -690,15 +690,15 @@ if ($InstallExtensions) {
                     $installedExtensionsRegistry = Join-Path $installedExtensionsRoot "extensions.json"
                     $extensionIsCurrent = $false
 
-                    # VS Code records its installed target platform in extensions.json.
-                    # Folder names are implementation details and may omit the platform suffix.
+                    # A marker is written only after the SHA-256-verified Windows x64 VSIX
+                    # has been installed successfully. VS Code may not retain targetPlatform
+                    # metadata for an install performed directly from a local VSIX.
                     if (Test-Path -LiteralPath $installedExtensionsRegistry -PathType Leaf) {
                         $registryEntries = @(Get-Content -LiteralPath $installedExtensionsRegistry -Raw | ConvertFrom-Json)
                         $registeredCppTools = $registryEntries |
                             Where-Object {
                                 $_.identifier.id -ieq "ms-vscode.cpptools" -and
-                                [string]$_.version -eq $extensionVersion -and
-                                [string]$_.metadata.targetPlatform -eq $expectedTargetPlatform
+                                [string]$_.version -eq $extensionVersion
                             } |
                             Select-Object -First 1
 
@@ -713,19 +713,27 @@ if ($InstallExtensions) {
 
                             if (-not [string]::IsNullOrWhiteSpace($registeredCppToolsDirectory)) {
                                 $registeredCppToolsPackagePath = Join-Path $registeredCppToolsDirectory "package.json"
-                                if (Test-Path -LiteralPath $registeredCppToolsPackagePath -PathType Leaf) {
+                                $registeredCppToolsMarker = Join-Path $registeredCppToolsDirectory ".mospolytech-cpptools-platform"
+
+                                if (
+                                    (Test-Path -LiteralPath $registeredCppToolsPackagePath -PathType Leaf) -and
+                                    (Test-Path -LiteralPath $registeredCppToolsMarker -PathType Leaf)
+                                ) {
                                     $installedCppToolsPackage = Get-Content -LiteralPath $registeredCppToolsPackagePath -Raw | ConvertFrom-Json
+                                    $markerContent = (Get-Content -LiteralPath $registeredCppToolsMarker -Raw).Trim()
+                                    $expectedMarkerContent = "$extensionVersion|$expectedTargetPlatform|$extensionDownloadSha256"
                                     $extensionIsCurrent = (
                                         $installedCppToolsPackage.publisher -eq "ms-vscode" -and
                                         $installedCppToolsPackage.name -eq "cpptools" -and
-                                        $installedCppToolsPackage.version -eq $extensionVersion
+                                        $installedCppToolsPackage.version -eq $extensionVersion -and
+                                        $markerContent -eq $expectedMarkerContent
                                     )
                                 }
                             }
                         }
                     }
 
-                    # Without a matching win32-x64 registry record and package identity, repair the installation.
+                    # A missing or mismatched marker means the package must be repaired.
                 }
 
                 if ($extensionIsCurrent) {
@@ -745,6 +753,54 @@ if ($InstallExtensions) {
                 # the CLI uninstaller here: its Node.js deprecation warning is written to
                 # stderr and can become terminating under PowerShell 5.1 with Stop preference.
                 $installedExtensionsRoot = Join-Path $HOME ".vscode\extensions"
+                $installedExtensionsRegistry = Join-Path $installedExtensionsRoot "extensions.json"
+
+                # VS Code tracks installed extensions in extensions.json. Remove the stale
+                # C/C++ registration before deleting its folder; otherwise a local VSIX
+                # reinstall sees the stale record and fails with "Please restart VS Code".
+                if (Test-Path -LiteralPath $installedExtensionsRegistry -PathType Leaf) {
+                    $registryEntries = @(Get-Content -LiteralPath $installedExtensionsRegistry -Raw | ConvertFrom-Json)
+                    $remainingRegistryEntries = @(
+                        $registryEntries | Where-Object {
+                            $_.identifier.id -ine "ms-vscode.cpptools"
+                        }
+                    )
+
+                    if ($remainingRegistryEntries.Count -ne $registryEntries.Count) {
+                        $registryBackupDirectory = Join-Path $env:LOCALAPPDATA "MosPolytech\ExtensionRegistryBackups"
+                        New-Item -ItemType Directory -Path $registryBackupDirectory -Force | Out-Null
+                        $registryBackupPath = Join-Path $registryBackupDirectory (
+                            "extensions-before-cpptools-repair-{0}.json" -f (Get-Date -Format "yyyyMMdd-HHmmss-fff")
+                        )
+                        Copy-Item -LiteralPath $installedExtensionsRegistry -Destination $registryBackupPath -Force
+
+                        $registryTemporaryPath = Join-Path $installedExtensionsRoot (
+                            "extensions.json.mospolytech-{0}.tmp" -f [guid]::NewGuid().ToString("N")
+                        )
+                        try {
+                            $registryJson = ConvertTo-Json -InputObject ([object[]]$remainingRegistryEntries) -Depth 100
+                            Set-Content -LiteralPath $registryTemporaryPath -Value $registryJson -Encoding UTF8
+
+                            $verifiedRegistryEntries = @(Get-Content -LiteralPath $registryTemporaryPath -Raw | ConvertFrom-Json)
+                            $remainingCppToolsEntries = @(
+                                $verifiedRegistryEntries | Where-Object {
+                                    $_.identifier.id -ieq "ms-vscode.cpptools"
+                                }
+                            )
+                            if ($remainingCppToolsEntries.Count -ne 0) {
+                                throw "Could not safely remove the stale C/C++ registration from extensions.json."
+                            }
+
+                            Move-Item -LiteralPath $registryTemporaryPath -Destination $installedExtensionsRegistry -Force
+                            Write-Host "Removed stale C/C++ extension registration. Registry backup: $registryBackupPath"
+                        }
+                        finally {
+                            if (Test-Path -LiteralPath $registryTemporaryPath -PathType Leaf) {
+                                Remove-Item -LiteralPath $registryTemporaryPath -Force
+                            }
+                        }
+                    }
+                }
 
                 if (Test-Path -LiteralPath $installedExtensionsRoot -PathType Container) {
                     Get-ChildItem -LiteralPath $installedExtensionsRoot -Directory -Filter "ms-vscode.cpptools-*" |
@@ -888,18 +944,12 @@ if ($InstallExtensions) {
                 $registeredCppTools = $registryEntries |
                     Where-Object {
                         $_.identifier.id -ieq "ms-vscode.cpptools" -and
-                        [string]$_.version -eq $extensionVersion -and
-                        [string]$_.metadata.targetPlatform -eq $expectedTargetPlatform
+                        [string]$_.version -eq $extensionVersion
                     } |
                     Select-Object -First 1
 
                 if (-not $registeredCppTools) {
                     throw "VS Code CLI reported C/C++ installed, but the extension is missing from its registry."
-                }
-
-                $installedTargetPlatform = [string]$registeredCppTools.metadata.targetPlatform
-                if ($installedTargetPlatform -ne $expectedTargetPlatform) {
-                    throw "VS Code registered Microsoft C/C++ for '$installedTargetPlatform', expected '$expectedTargetPlatform'."
                 }
 
                 $registeredRelativeLocation = [string]$registeredCppTools.relativeLocation
@@ -924,7 +974,9 @@ if ($InstallExtensions) {
                     throw "The installed Microsoft C/C++ package identity/version is incorrect."
                 }
 
-                Write-Host "Verified installed Microsoft C/C++ target platform: $installedTargetPlatform"
+                Write-Host "Verified official Microsoft C/C++ package: $extensionVersion, $expectedTargetPlatform"
+                $installedMarkerContent = "$extensionVersion|$expectedTargetPlatform|$extensionDownloadSha256"
+                Set-Content -LiteralPath (Join-Path $installedCppToolsTarget ".mospolytech-cpptools-platform") -Value $installedMarkerContent -Encoding ASCII
             }
         }
         finally {
