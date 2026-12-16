@@ -60,6 +60,7 @@ $vswherePath = $vswhereCandidates | Where-Object {
 $buildToolsPath = $null
 if (-not $vswherePath) {
     $missingComponents.Add("Visual Studio Build Tools Installer (vswhere.exe) was not found.")
+    $missingComponents.Add("Visual Studio Build Tools with the MSVC x64/x86 C++ build tools component.")
 }
 else {
     $detectedPath = (& $vswherePath -latest -products Microsoft.VisualStudio.Product.BuildTools -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null | Select-Object -First 1)
@@ -136,6 +137,13 @@ else {
     $sdkVersion = $sdkDirectory.Name
     $sdkLibraryRoot = Join-Path $programFilesX86 "Windows Kits\10\Lib\$sdkVersion"
 
+    foreach ($sdkIncludeSubdirectory in @("ucrt", "shared", "um")) {
+        $sdkIncludePath = Join-Path $sdkDirectory.FullName $sdkIncludeSubdirectory
+        if (-not (Test-Path -LiteralPath $sdkIncludePath -PathType Container)) {
+            $missingComponents.Add("Windows SDK header directory: $sdkIncludePath.")
+        }
+    }
+
     foreach ($sdkLibraryPath in @(
         (Join-Path $sdkLibraryRoot "ucrt\x64"),
         (Join-Path $sdkLibraryRoot "um\x64")
@@ -144,6 +152,10 @@ else {
             $missingComponents.Add("Windows SDK x64 library directory: $sdkLibraryPath.")
         }
     }
+}
+
+if (-not (Get-Command "curl.exe" -ErrorAction SilentlyContinue)) {
+    $missingComponents.Add("curl.exe (required for verified clangd and VSIX downloads; normally included with Windows 10/11).")
 }
 
 if ($missingComponents.Count -gt 0) {
