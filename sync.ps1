@@ -285,6 +285,217 @@ Write-Host "Detected Build Tools: $buildToolsPath"
 Write-Host "Detected MSVC: $($toolsetDirectory.Name)"
 Write-Host "Detected Windows SDK: $sdkVersion"
 
+
+# Install and verify required extensions before changing any active VS Code settings.
+if ($InstallExtensions) {
+    # Find VS Code's CLI even when its bin directory is not on PATH.
+    $codeCommandPath = $null
+    $codeCommand = Get-Command "code" -ErrorAction SilentlyContinue
+    if ($codeCommand -and $codeCommand.Source) {
+        $codeCommandPath = $codeCommand.Source
+    }
+
+    if (-not $codeCommandPath) {
+        $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+        $codeCandidates = @(
+            (Join-Path $env:LOCALAPPDATA "Programs\Microsoft VS Code\bin\code.cmd"),
+            (Join-Path $env:ProgramFiles "Microsoft VS Code\bin\code.cmd"),
+            (Join-Path $programFilesX86 "Microsoft VS Code\bin\code.cmd")
+        )
+
+        foreach ($candidate in $codeCandidates) {
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                $codeCommandPath = $candidate
+                break
+            }
+        }
+    }
+
+    if (-not $codeCommandPath) {
+        throw "VS Code CLI was not found. Add 'code' to PATH or install VS Code before installing extensions."
+    }
+
+    $installedExtensionLines = @(& $codeCommandPath --list-extensions --show-versions 2>$null)
+    $installedExtensionVersions = @{}
+
+    foreach ($line in $installedExtensionLines) {
+        $parts = $line.Trim() -split "@", 2
+        if ($parts.Count -eq 2) {
+            $installedExtensionVersions[$parts[0].ToLowerInvariant()] = $parts[1]
+        }
+    }
+
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+    foreach ($extensionId in (Get-Content -LiteralPath $extensionsFile | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith("#") })) {
+        $extensionPublisher = $null
+        $extensionName = $null
+        $extensionVersion = $null
+
+        # Pin the two essential C++ extensions; install them from a locally validated VSIX.
+        if ($extensionId -eq "llvm-vs-code-extensions.vscode-clangd") {
+            $extensionPublisher = "llvm-vs-code-extensions"
+            $extensionName = "vscode-clangd"
+            $extensionVersion = "0.6.0"
+        }
+        elseif ($extensionId -eq "ms-vscode.cpptools") {
+            # Keep the native Windows debugger available even though clangd is the language server.
+            $extensionPublisher = "ms-vscode"
+            $extensionName = "cpptools"
+            $extensionVersion = "1.35.6"
+        }
+
+        $extensionKey = $extensionId.ToLowerInvariant()
+        $currentExtensionVersion = $installedExtensionVersions[$extensionKey]
+
+        if ($extensionVersion) {
+            if ($currentExtensionVersion -eq $extensionVersion) {
+                Write-Host "Pinned extension already installed: $extensionId@$extensionVersion"
+                continue
+            }
+
+            Write-Host "Installing or correcting pinned extension: $extensionId@$extensionVersion"
+        }
+        else {
+            if ($installedExtensionVersions.ContainsKey($extensionKey)) {
+                Write-Host "Extension already installed: $extensionId@$currentExtensionVersion"
+                continue
+            }
+
+            Write-Host "Installing extension: $extensionId"
+            & $codeCommandPath --install-extension $extensionId
+            if ($LASTEXITCODE -eq 0) {
+                $installedExtensionVersions[$extensionKey] = "installed"
+            }
+            else {
+                Write-Warning "Marketplace installation failed for $extensionId (exit code $LASTEXITCODE). Re-run .\setup.ps1 when the connection is available."
+            }
+            continue
+        }
+
+        $extensionUrl = "https://marketplace.visualstudio.com/_apis/public/gallery/publishers/$extensionPublisher/vsextensions/$extensionName/$extensionVersion/vspackage"
+        $curlCommand = Get-Command "curl.exe" -ErrorAction SilentlyContinue
+        if (-not $curlCommand) {
+            throw "curl.exe was not found; cannot download the pinned VS Code extension $extensionId."
+        }
+
+        $temporaryRoot = Join-Path $env:TEMP ("vscode-settings-vsix-" + [guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Path $temporaryRoot -Force | Out-Null
+        $downloadPath = Join-Path $temporaryRoot "extension.download"
+        $vsixPath = Join-Path $temporaryRoot "extension.vsix"
+        $unpackedPath = Join-Path $temporaryRoot "extension-unpacked.vsix"
+
+        try {
+            Write-Host "Downloading $extensionId@$extensionVersion..."
+            & $curlCommand.Source -fL --compressed --retry 2 --connect-timeout 20 --max-time 1800 -o $downloadPath $extensionUrl
+            if ($LASTEXITCODE -ne 0) {
+                throw "Download failed for $extensionId (curl exit code $LASTEXITCODE)."
+            }
+
+            $stream = [System.IO.File]::OpenRead($downloadPath)
+            try {
+                $signature = New-Object byte[] 2
+                [void]$stream.Read($signature, 0, 2)
+            }
+            finally {
+                $stream.Dispose()
+            }
+
+            if ($signature[0] -eq 0x1F -and $signature[1] -eq 0x8B) {
+                $inputStream = [System.IO.File]::OpenRead($downloadPath)
+                $outputStream = [System.IO.File]::Create($unpackedPath)
+                try {
+                    $gzip = New-Object System.IO.Compression.GZipStream(
+                        $inputStream,
+                        [System.IO.Compression.CompressionMode]::Decompress
+                    )
+                    try {
+                        $gzip.CopyTo($outputStream)
+                    }
+                    finally {
+                        $gzip.Dispose()
+                    }
+                }
+                finally {
+                    $outputStream.Dispose()
+                    $inputStream.Dispose()
+                }
+                $vsixPath = $unpackedPath
+            }
+            else {
+                Copy-Item -LiteralPath $downloadPath -Destination $vsixPath -Force
+            }
+
+            $archive = [System.IO.Compression.ZipFile]::OpenRead($vsixPath)
+            try {
+                $packageEntry = $archive.GetEntry("extension/package.json")
+                $manifestEntry = $archive.GetEntry("extension.vsixmanifest")
+                $contentTypesEntry = $archive.GetEntry("[Content_Types].xml")
+                if (-not $packageEntry -or -not $manifestEntry -or -not $contentTypesEntry) {
+                    throw "Downloaded VSIX for $extensionId is missing required package files."
+                }
+
+                $reader = New-Object System.IO.StreamReader($packageEntry.Open())
+                try {
+                    $extensionPackage = $reader.ReadToEnd() | ConvertFrom-Json
+                }
+                finally {
+                    $reader.Dispose()
+                }
+
+                if (
+                    $extensionPackage.publisher -ne $extensionPublisher -or
+                    $extensionPackage.name -ne $extensionName -or
+                    $extensionPackage.version -ne $extensionVersion
+                ) {
+                    throw "Downloaded VSIX identity/version does not match the pinned extension $extensionId@$extensionVersion."
+                }
+            }
+            finally {
+                $archive.Dispose()
+            }
+
+            & $codeCommandPath --install-extension $vsixPath --force
+            if ($LASTEXITCODE -ne 0) {
+                throw "VS Code failed to install $extensionId from the verified local VSIX (exit code $LASTEXITCODE)."
+            }
+
+            $installedExtensionVersions[$extensionKey] = $extensionVersion
+            Write-Host "Installed $extensionId@$extensionVersion"
+        }
+        finally {
+            if (Test-Path -LiteralPath $temporaryRoot) {
+                Remove-Item -LiteralPath $temporaryRoot -Recurse -Force
+            }
+        }
+    }
+}
+
+Write-Host "Done. Restart VS Code or run 'Developer: Reload Window' to reload the configuration."
+
+if ($InstallExtensions) {
+    $verifiedExtensions = @(& $codeCommandPath --list-extensions --show-versions 2>$null)
+    $verifiedMap = @{}
+    foreach ($line in $verifiedExtensions) {
+        $parts = $line.Trim() -split "@", 2
+        if ($parts.Count -eq 2) {
+            $verifiedMap[$parts[0].ToLowerInvariant()] = $parts[1]
+        }
+    }
+
+    foreach ($requiredExtension in @{
+        "llvm-vs-code-extensions.vscode-clangd" = "0.6.0"
+        "ms-vscode.cpptools" = "1.35.6"
+    }.GetEnumerator()) {
+        if ($verifiedMap[$requiredExtension.Key] -ne $requiredExtension.Value) {
+            throw "Required extension verification failed: $($requiredExtension.Key)@$($requiredExtension.Value). Active VS Code settings have not been changed."
+        }
+    }
+
+    Write-Host "Required clangd and Microsoft C/C++ extensions verified before configuration changes." -ForegroundColor Green
+}
+
 $commonSettings = Get-Content -LiteralPath (Join-Path $userSource "settings.json") -Raw | ConvertFrom-Json
 
 # Use one shared settings file on every machine; no device-specific profiles are applied.
@@ -474,189 +685,4 @@ if ($WorkspacePath) {
     Write-Host "Applied PowerShell build orchestrator to: $buildPowerShellTarget"
 }
 
-if ($InstallExtensions) {
-    # Find VS Code's CLI even when its bin directory is not on PATH.
-    $codeCommandPath = $null
-    $codeCommand = Get-Command "code" -ErrorAction SilentlyContinue
-    if ($codeCommand -and $codeCommand.Source) {
-        $codeCommandPath = $codeCommand.Source
-    }
 
-    if (-not $codeCommandPath) {
-        $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
-        $codeCandidates = @(
-            (Join-Path $env:LOCALAPPDATA "Programs\Microsoft VS Code\bin\code.cmd"),
-            (Join-Path $env:ProgramFiles "Microsoft VS Code\bin\code.cmd"),
-            (Join-Path $programFilesX86 "Microsoft VS Code\bin\code.cmd")
-        )
-
-        foreach ($candidate in $codeCandidates) {
-            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-                $codeCommandPath = $candidate
-                break
-            }
-        }
-    }
-
-    if (-not $codeCommandPath) {
-        throw "VS Code CLI was not found. Add 'code' to PATH or install VS Code before installing extensions."
-    }
-
-    $installedExtensionLines = @(& $codeCommandPath --list-extensions --show-versions 2>$null)
-    $installedExtensionVersions = @{}
-
-    foreach ($line in $installedExtensionLines) {
-        $parts = $line.Trim() -split "@", 2
-        if ($parts.Count -eq 2) {
-            $installedExtensionVersions[$parts[0].ToLowerInvariant()] = $parts[1]
-        }
-    }
-
-    Add-Type -AssemblyName System.IO.Compression
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-
-    foreach ($extensionId in (Get-Content -LiteralPath $extensionsFile | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith("#") })) {
-        $extensionPublisher = $null
-        $extensionName = $null
-        $extensionVersion = $null
-
-        # Pin the two essential C++ extensions; install them from a locally validated VSIX.
-        if ($extensionId -eq "llvm-vs-code-extensions.vscode-clangd") {
-            $extensionPublisher = "llvm-vs-code-extensions"
-            $extensionName = "vscode-clangd"
-            $extensionVersion = "0.6.0"
-        }
-        elseif ($extensionId -eq "ms-vscode.cpptools") {
-            # Keep the native Windows debugger available even though clangd is the language server.
-            $extensionPublisher = "ms-vscode"
-            $extensionName = "cpptools"
-            $extensionVersion = "1.35.6"
-        }
-
-        $extensionKey = $extensionId.ToLowerInvariant()
-        $currentExtensionVersion = $installedExtensionVersions[$extensionKey]
-
-        if ($extensionVersion) {
-            if ($currentExtensionVersion -eq $extensionVersion) {
-                Write-Host "Pinned extension already installed: $extensionId@$extensionVersion"
-                continue
-            }
-
-            Write-Host "Installing or correcting pinned extension: $extensionId@$extensionVersion"
-        }
-        else {
-            if ($installedExtensionVersions.ContainsKey($extensionKey)) {
-                Write-Host "Extension already installed: $extensionId@$currentExtensionVersion"
-                continue
-            }
-
-            Write-Host "Installing extension: $extensionId"
-            & $codeCommandPath --install-extension $extensionId
-            if ($LASTEXITCODE -eq 0) {
-                $installedExtensionVersions[$extensionKey] = "installed"
-            }
-            else {
-                Write-Warning "Marketplace installation failed for $extensionId (exit code $LASTEXITCODE). Re-run .\setup.ps1 when the connection is available."
-            }
-            continue
-        }
-
-        $extensionUrl = "https://marketplace.visualstudio.com/_apis/public/gallery/publishers/$extensionPublisher/vsextensions/$extensionName/$extensionVersion/vspackage"
-        $curlCommand = Get-Command "curl.exe" -ErrorAction SilentlyContinue
-        if (-not $curlCommand) {
-            throw "curl.exe was not found; cannot download the pinned VS Code extension $extensionId."
-        }
-
-        $temporaryRoot = Join-Path $env:TEMP ("vscode-settings-vsix-" + [guid]::NewGuid().ToString("N"))
-        New-Item -ItemType Directory -Path $temporaryRoot -Force | Out-Null
-        $downloadPath = Join-Path $temporaryRoot "extension.download"
-        $vsixPath = Join-Path $temporaryRoot "extension.vsix"
-        $unpackedPath = Join-Path $temporaryRoot "extension-unpacked.vsix"
-
-        try {
-            Write-Host "Downloading $extensionId@$extensionVersion..."
-            & $curlCommand.Source -fL --compressed --retry 2 --connect-timeout 20 --max-time 1800 -o $downloadPath $extensionUrl
-            if ($LASTEXITCODE -ne 0) {
-                throw "Download failed for $extensionId (curl exit code $LASTEXITCODE)."
-            }
-
-            $stream = [System.IO.File]::OpenRead($downloadPath)
-            try {
-                $signature = New-Object byte[] 2
-                [void]$stream.Read($signature, 0, 2)
-            }
-            finally {
-                $stream.Dispose()
-            }
-
-            if ($signature[0] -eq 0x1F -and $signature[1] -eq 0x8B) {
-                $inputStream = [System.IO.File]::OpenRead($downloadPath)
-                $outputStream = [System.IO.File]::Create($unpackedPath)
-                try {
-                    $gzip = New-Object System.IO.Compression.GZipStream(
-                        $inputStream,
-                        [System.IO.Compression.CompressionMode]::Decompress
-                    )
-                    try {
-                        $gzip.CopyTo($outputStream)
-                    }
-                    finally {
-                        $gzip.Dispose()
-                    }
-                }
-                finally {
-                    $outputStream.Dispose()
-                    $inputStream.Dispose()
-                }
-                $vsixPath = $unpackedPath
-            }
-            else {
-                Copy-Item -LiteralPath $downloadPath -Destination $vsixPath -Force
-            }
-
-            $archive = [System.IO.Compression.ZipFile]::OpenRead($vsixPath)
-            try {
-                $packageEntry = $archive.GetEntry("extension/package.json")
-                $manifestEntry = $archive.GetEntry("extension.vsixmanifest")
-                $contentTypesEntry = $archive.GetEntry("[Content_Types].xml")
-                if (-not $packageEntry -or -not $manifestEntry -or -not $contentTypesEntry) {
-                    throw "Downloaded VSIX for $extensionId is missing required package files."
-                }
-
-                $reader = New-Object System.IO.StreamReader($packageEntry.Open())
-                try {
-                    $extensionPackage = $reader.ReadToEnd() | ConvertFrom-Json
-                }
-                finally {
-                    $reader.Dispose()
-                }
-
-                if (
-                    $extensionPackage.publisher -ne $extensionPublisher -or
-                    $extensionPackage.name -ne $extensionName -or
-                    $extensionPackage.version -ne $extensionVersion
-                ) {
-                    throw "Downloaded VSIX identity/version does not match the pinned extension $extensionId@$extensionVersion."
-                }
-            }
-            finally {
-                $archive.Dispose()
-            }
-
-            & $codeCommandPath --install-extension $vsixPath --force
-            if ($LASTEXITCODE -ne 0) {
-                throw "VS Code failed to install $extensionId from the verified local VSIX (exit code $LASTEXITCODE)."
-            }
-
-            $installedExtensionVersions[$extensionKey] = $extensionVersion
-            Write-Host "Installed $extensionId@$extensionVersion"
-        }
-        finally {
-            if (Test-Path -LiteralPath $temporaryRoot) {
-                Remove-Item -LiteralPath $temporaryRoot -Recurse -Force
-            }
-        }
-    }
-}
-
-Write-Host "Done. Restart VS Code or run 'Developer: Reload Window' to reload the configuration."
