@@ -226,7 +226,7 @@ Run install-all.ps1 to install or add the C++ build tools workload, MSVC x64/x86
     throw $message
 }
 
-Write-Host "Detected Build Tools: $buildToolsPath"
+Write-Host "Detected Visual Studio C++ instance: $buildToolsPath"
 Write-Host "Detected MSVC: $($toolsetDirectory.Name)"
 Write-Host "Detected Windows SDK: $sdkVersion"
 Write-Host "Detected CMake: $cmakePath"
@@ -326,7 +326,7 @@ if ($clangdVersionOutput -notmatch "clangd version $([regex]::Escape($clangdVers
 
 Write-Host "Detected clangd: $clangdVersionOutput"
 
-Write-Host "Detected Build Tools: $buildToolsPath"
+Write-Host "Detected Visual Studio C++ instance: $buildToolsPath"
 Write-Host "Detected MSVC: $($toolsetDirectory.Name)"
 Write-Host "Detected Windows SDK: $sdkVersion"
 
