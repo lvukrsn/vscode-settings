@@ -164,20 +164,13 @@ if (-not (Test-Path -LiteralPath $syncScript -PathType Leaf)) {
 }
 
 if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
-    $candidatePaths = @(
-        (Join-Path (Split-Path -Parent $repoRoot) "polytech_lab"),
-        (Join-Path $HOME "source\repos\polytech_lab")
-    ) | Select-Object -Unique
-
-    foreach ($candidate in $candidatePaths) {
-        if (Test-Path -LiteralPath (Join-Path $candidate "CMakeLists.txt") -PathType Leaf) {
-            $WorkspacePath = (Resolve-Path -LiteralPath $candidate).Path
-            break
-        }
-    }
+    Write-Host "No workspace path supplied. Only user-level VS Code settings and extensions will be configured."
 }
-elseif (-not (Test-Path -LiteralPath (Join-Path $WorkspacePath "CMakeLists.txt") -PathType Leaf)) {
-    throw "WorkspacePath must point to a project root containing CMakeLists.txt: $WorkspacePath"
+elseif (-not (Test-Path -LiteralPath $WorkspacePath -PathType Container)) {
+    throw "WorkspacePath must point to an existing folder containing the user's labs: $WorkspacePath"
+}
+else {
+    $WorkspacePath = (Resolve-Path -LiteralPath $WorkspacePath).Path
 }
 
 $syncParameters = @{
@@ -192,7 +185,7 @@ if (-not [string]::IsNullOrWhiteSpace($WorkspacePath)) {
     Write-Host "Project workspace: $($syncParameters.WorkspacePath)" -ForegroundColor Green
 }
 else {
-    Write-Warning "polytech_lab was not found. VS Code user settings and extensions will be configured; workspace-specific files and compilation databases will be skipped."
+    Write-Warning "No workspace path was supplied. VS Code user settings and extensions will be configured; workspace-specific launch/tasks files will be skipped."
 }
 $preflightParameters = @{}
 if (-not [string]::IsNullOrWhiteSpace($OfflineRoot)) {
