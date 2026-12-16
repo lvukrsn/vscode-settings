@@ -7,6 +7,11 @@
     "cmake.configureOnOpen": false,
     "cmake.configureOnEdit": false,
     "files.exclude": {
+        "**/*.*": true,
+        "**/*.cpp": false,
+        "**/*.h": false,
+        "**/*.dll": false,
+        "**/*.lib": false,
         "**/.vs": true,
         "**/.vs/**": true,
         "**/.vscode": true,
