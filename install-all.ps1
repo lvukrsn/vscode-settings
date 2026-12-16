@@ -1052,8 +1052,8 @@ try {
     Write-Host "The shared settings, keybindings and Git Bash terminal profile have been applied."
     Write-Host "Repository clone: $resolvedRepository"
     if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
-        Write-Host "No project source code was copied. To configure a lab project later, run:"
-        Write-Host ('  .\setup.ps1 -WorkspacePath "D:\path\to\polytech_lab"')
+        Write-Host "No project source code was copied. To configure the folder containing the user's labs later, run:"
+        Write-Host ('  .\setup.ps1 -WorkspacePath "D:\path\to\your-labs"')
     }
     Write-Host "Installation log: $logPath"
 }
