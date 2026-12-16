@@ -316,8 +316,9 @@ if ($syncParameters.ContainsKey("WorkspacePath")) {
     $openWorkspaceExitCode = $LASTEXITCODE
 
     if ($openWorkspaceExitCode -eq 0) {
+        $configuredWorkspaceName = Split-Path -Leaf $configuredWorkspacePath
         Write-Host "Opened VS Code workspace: $configuredWorkspacePath" -ForegroundColor Green
-        Write-Host "Use the new window titled polytech_lab for F5 debugging." -ForegroundColor Green
+        Write-Host "Use the new window titled $configuredWorkspaceName for F5 debugging." -ForegroundColor Green
     }
     else {
         Write-Warning "VS Code CLI returned exit code $openWorkspaceExitCode. Use the desktop shortcut 'MosPolytech C++ Labs' to open the configured workspace."
