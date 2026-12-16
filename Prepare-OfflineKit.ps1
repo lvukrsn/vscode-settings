@@ -72,7 +72,7 @@ foreach ($directory in @($vsCodeDir, $gitDir, $clangdDir, $extensionsDir, $layou
 }
 
 $driveRoot = [System.IO.Path]::GetPathRoot($outputFull)
-$driveInfo = New-Object System.IO.DriveInfo($driveRoot)
+$driveInfo = [System.IO.DriveInfo]::new($driveRoot)
 $freeSpaceGB = [math]::Round($driveInfo.AvailableFreeSpace / 1GB, 1)
 if ($freeSpaceGB -lt 20) {
     throw "At least 20 GB of free space is recommended for the offline kit build. $driveRoot has $freeSpaceGB GB available. Choose a drive with more space."
