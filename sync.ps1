@@ -112,8 +112,23 @@ else {
             (Test-Path -LiteralPath $candidateCMake -PathType Leaf) -and
             (Test-Path -LiteralPath $candidateNinja -PathType Leaf) -and
             (Test-Path -LiteralPath $candidateMsvc -PathType Container)) {
-            $buildToolsPath = $candidateRoot
-            break
+            $candidateToolset = Get-ChildItem -LiteralPath $candidateMsvc -Directory |
+                Where-Object {
+                    $_.Name -match '^\d+(\.\d+)+' -and
+                    (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\cl.exe") -PathType Leaf) -and
+                    (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\link.exe") -PathType Leaf) -and
+                    (Test-Path -LiteralPath (Join-Path $_.FullName "lib\x64\msvcrtd.lib") -PathType Leaf) -and
+                    (Test-Path -LiteralPath (Join-Path $_.FullName "include\vcruntime.h") -PathType Leaf)
+                } |
+                Sort-Object { [version]$_.Name } -Descending |
+                Select-Object -First 1
+
+            # Skip incomplete instances and continue searching: another installed
+            # Visual Studio edition may already contain the complete toolchain.
+            if ($candidateToolset) {
+                $buildToolsPath = $candidateRoot
+                break
+            }
         }
     }
 
