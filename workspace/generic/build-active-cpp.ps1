@@ -168,6 +168,7 @@ $compilerArguments = @(
     "/EHsc",
     "/Zi",
     "/Od",
+    "/utf-8",
     "/std:c++20",
     ("/Fo" + $tempObjectDirectory + "\"),
     "/Fd$compilerPdb",
