@@ -123,6 +123,14 @@ if (-not [Environment]::Is64BitOperatingSystem) {
     throw "This setup supports Windows 10/11 x64 only."
 }
 
+$nativeArchitecture = $env:PROCESSOR_ARCHITEW6432
+if ([string]::IsNullOrWhiteSpace($nativeArchitecture)) {
+    $nativeArchitecture = $env:PROCESSOR_ARCHITECTURE
+}
+if ($nativeArchitecture -ne "AMD64") {
+    throw "This setup requires an AMD64 (x64) Windows installation. Detected: $nativeArchitecture"
+}
+
 if ([Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
     throw "This setup supports Windows only."
 }
@@ -162,7 +170,7 @@ reopen PowerShell, and run .\setup.ps1 again.
     # Refresh the current process PATH in case the installers added command shims.
     $machinePath = [Environment]::GetEnvironmentVariable("Path", [EnvironmentVariableTarget]::Machine)
     $userPath = [Environment]::GetEnvironmentVariable("Path", [EnvironmentVariableTarget]::User)
-    $env:Path = @($machinePath, $userPath) -join ";"
+    $env:Path = @($machinePath, $userPath, $env:Path) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique -join ";"
 
     $codeCliPath = Get-VSCodeCliPath
     $gitBashPath = Get-GitBashPath
