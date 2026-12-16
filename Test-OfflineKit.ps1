@@ -1,0 +1,134 @@
+#requires -Version 5.1
+[CmdletBinding()]
+param([string]$KitPath, [switch]$DeleteTestKit)
+$ErrorActionPreference = 'Stop'
+$repoRoot = (Resolve-Path -LiteralPath $PSScriptRoot).Path
+$scratchRoot = Join-Path $env:TEMP ('MosPolytech-OfflineKit-Verification-' + [guid]::NewGuid().ToString('N'))
+$passed = 0
+$failed = 0
+$failures = [System.Collections.Generic.List[string]]::new()
+
+function Pass([string]$Message) {
+    $script:passed++
+    Write-Host ('PASS  ' + $Message) -ForegroundColor Green
+}
+function Fail([string]$Message) {
+    $script:failed++
+    $script:failures.Add($Message)
+    Write-Host ('FAIL  ' + $Message) -ForegroundColor Red
+}
+
+try {
+    Write-Host '=== MosPolytech OfflineKit consolidated verification ===' -ForegroundColor Cyan
+    $required = @('setup.ps1','sync.ps1','Prepare-OfflineKit.ps1','install-offline.ps1','install.bat','extensions.txt','README.md','user/settings.json','user/keybindings.json','workspace/settings.json','workspace/c_cpp_properties.json','workspace/build-msvc.bat','workspace/build-msvc.ps1')
+    foreach ($relative in $required) {
+        if (Test-Path -LiteralPath (Join-Path $repoRoot $relative)) { Pass ('Repository file: ' + $relative) }
+        else { Fail ('Repository file missing: ' + $relative) }
+    }
+    $powerShellFiles = @(Get-ChildItem -LiteralPath $repoRoot -Filter '*.ps1' -File -Recurse | Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' })
+    foreach ($file in $powerShellFiles) {
+        $tokens = $null; $parseErrors = $null
+        [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$parseErrors) | Out-Null
+        if ($parseErrors.Count -eq 0) { Pass ('PowerShell syntax: ' + $file.Name) }
+        else { foreach ($parseError in $parseErrors) { Fail ('Syntax ' + $file.Name + ' line ' + $parseError.Extent.StartLineNumber + ': ' + $parseError.Message) } }
+    }
+    $bat = Get-Content -LiteralPath (Join-Path $repoRoot 'install.bat') -Raw
+    $installer = Get-Content -LiteralPath (Join-Path $repoRoot 'install-offline.ps1') -Raw
+    $setup = Get-Content -LiteralPath (Join-Path $repoRoot 'setup.ps1') -Raw
+    $sync = Get-Content -LiteralPath (Join-Path $repoRoot 'sync.ps1') -Raw
+    $builder = Get-Content -LiteralPath (Join-Path $repoRoot 'Prepare-OfflineKit.ps1') -Raw
+    foreach ($check in @(@($bat, 'install-offline.ps1', 'BAT entry point'), @($installer, '--noWeb', 'Build Tools offline mode'), @($installer, '/LOADINF=', 'Git unattended options'), @($setup, 'OfflineRoot', 'Setup offline parameter'), @($sync, 'OfflineRoot', 'Sync offline parameter'), @($sync, 'Using local clangd archive from the offline kit.', 'Local clangd source'), @($sync, 'Installing offline extension:', 'Local extension source'), @($sync, 'clangd.useScriptAsExecutable', 'clangd MSVC wrapper'), @($builder, '--verify', 'Visual Studio layout verification'))) {
+        if ($check[0].Contains($check[1])) { Pass $check[2] } else { Fail ($check[2] + ' missing token: ' + $check[1]) }
+    }
+    $components = @('Microsoft.VisualStudio.Component.VC.Tools.x86.x64','Microsoft.VisualStudio.Component.VC.CMake.Project','Microsoft.VisualStudio.Component.Windows11SDK.26100')
+    foreach ($component in $components) {
+        if ($builder.Contains($component) -and $installer.Contains($component)) { Pass ('Build Tools component: ' + $component) }
+        else { Fail ('Build Tools component is inconsistent: ' + $component) }
+    }
+
+    if ($KitPath) {
+        $kitRoot = (Resolve-Path -LiteralPath $KitPath).Path
+        $manifestPath = Join-Path $kitRoot 'offline-manifest.json'
+        if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'KitPath has no offline-manifest.json.' }
+        $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+        if ($manifest.schemaVersion -ne 1 -or $manifest.architecture -ne 'x64') { throw 'Unsupported offline kit manifest.' }
+        New-Item -ItemType Directory -Path $scratchRoot -Force | Out-Null
+        foreach ($entry in $manifest.files) {
+            $relative = $entry.path.Replace('/', [IO.Path]::DirectorySeparatorChar)
+            $path = [IO.Path]::GetFullPath((Join-Path $kitRoot $relative))
+            if (-not $path.StartsWith($kitRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw ('Manifest path escapes kit: ' + $entry.path) }
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw ('Missing payload: ' + $entry.path) }
+            $item = Get-Item -LiteralPath $path
+            if ($item.Length -ne [long]$entry.size) { throw ('Size mismatch: ' + $entry.path) }
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+            if (-not [string]::Equals($hash, [string]$entry.sha256, [StringComparison]::OrdinalIgnoreCase)) { throw ('Hash mismatch: ' + $entry.path) }
+        }
+        Pass ('Payload integrity: ' + $manifest.files.Count + ' files')
+        foreach ($record in @($manifest.vscodeInstaller, $manifest.gitInstaller)) {
+            $path = Join-Path $kitRoot $record.file.Replace('/', [IO.Path]::DirectorySeparatorChar)
+            $sig = Get-AuthenticodeSignature -LiteralPath $path
+            if ($sig.Status -ne [System.Management.Automation.SignatureStatus]::Valid) { throw ('Invalid signature: ' + $record.file) }
+        }
+        Pass 'VS Code and Git installer signatures'
+        $layoutPath = Join-Path $kitRoot $manifest.visualStudioBuildTools.layout.Replace('/', [IO.Path]::DirectorySeparatorChar)
+        $vsInstaller = Join-Path $layoutPath 'vs_BuildTools.exe'
+        if (-not (Test-Path -LiteralPath $vsInstaller -PathType Leaf)) { throw 'Build Tools layout bootstrapper is missing.' }
+        $sig = Get-AuthenticodeSignature -LiteralPath $vsInstaller
+        if ($sig.Status -ne [System.Management.Automation.SignatureStatus]::Valid) { throw 'Build Tools bootstrapper signature is invalid.' }
+        Pass 'Build Tools layout bootstrapper signature'
+        $clangdArchive = Join-Path $kitRoot $manifest.clangd.file.Replace('/', [IO.Path]::DirectorySeparatorChar)
+        $clangdExtract = Join-Path $scratchRoot 'clangd'
+        Expand-Archive -LiteralPath $clangdArchive -DestinationPath $clangdExtract -Force
+        $clangdExe = Get-ChildItem -LiteralPath $clangdExtract -Filter 'clangd.exe' -File -Recurse | Select-Object -First 1
+        if (-not $clangdExe) { throw 'clangd.exe is missing from the archive.' }
+        $clangdRoot = Split-Path -Parent (Split-Path -Parent $clangdExe.FullName)
+        if (-not (Test-Path (Join-Path $clangdRoot 'lib/clang/23/include') -PathType Container)) { throw 'clangd built-in headers are missing.' }
+        $version = (& $clangdExe.FullName --version 2>&1 | Select-Object -First 1)
+        if ($version -notmatch ('clangd version ' + [regex]::Escape([string]$manifest.clangd.version))) { throw ('Unexpected clangd version: ' + $version) }
+        Pass ('clangd archive and headers: ' + $manifest.clangd.version)
+        Add-Type -AssemblyName System.IO.Compression
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        foreach ($extension in $manifest.extensions) {
+            $path = Join-Path $kitRoot $extension.file.Replace('/', [IO.Path]::DirectorySeparatorChar)
+            $archive = [IO.Compression.ZipFile]::OpenRead($path)
+            try {
+                $entry = $archive.GetEntry('extension/package.json')
+                if (-not $entry) { throw ('VSIX package.json missing: ' + $extension.id) }
+                $reader = New-Object IO.StreamReader($entry.Open())
+                try { $package = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+                $packageId = $package.publisher + '.' + $package.name
+                if ($packageId -ine $extension.id -or [string]$package.version -ne [string]$extension.version) { throw ('VSIX identity mismatch: ' + $extension.id) }
+            } finally { $archive.Dispose() }
+        }
+        Pass ('VSIX package identity: ' + $manifest.extensions.Count + ' extensions')
+    }
+
+    if ($DeleteTestKit) {
+        if (-not $KitPath) { throw '-DeleteTestKit requires -KitPath.' }
+        $tempPrefix = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') + '\'
+        $kitFull = [IO.Path]::GetFullPath($KitPath).TrimEnd('\')
+        if (-not $kitFull.StartsWith($tempPrefix, [StringComparison]::OrdinalIgnoreCase) -or (Split-Path -Leaf $kitFull) -notlike 'MosPolytech-OfflineKit-Test-*') {
+            throw 'Safety guard: only a MosPolytech-OfflineKit-Test-* folder directly under TEMP can be deleted.'
+        }
+    }
+    if ($failed -gt 0) { throw ($failed.ToString() + ' check(s) failed.') }
+    Write-Host ('VERIFICATION PASSED: ' + $passed + ' checks.') -ForegroundColor Green
+}
+catch {
+    Write-Host ('VERIFICATION FAILED: ' + $_.Exception.Message) -ForegroundColor Red
+    $failures | ForEach-Object { Write-Host (' - ' + $_) -ForegroundColor Red }
+    exit 1
+}
+finally {
+    if (Test-Path -LiteralPath $scratchRoot) {
+        Remove-Item -LiteralPath $scratchRoot -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Host ('Removed temporary verification files: ' + $scratchRoot) -ForegroundColor DarkGray
+    }
+    if ($DeleteTestKit -and $KitPath) {
+        $kitFull = [IO.Path]::GetFullPath($KitPath).TrimEnd('\')
+        if (Test-Path -LiteralPath $kitFull) {
+            Remove-Item -LiteralPath $kitFull -Recurse -Force
+            Write-Host ('Removed temporary test OfflineKit: ' + $kitFull) -ForegroundColor DarkGray
+        }
+    }
+}
