@@ -170,7 +170,8 @@ reopen PowerShell, and run .\setup.ps1 again.
     # Refresh the current process PATH in case the installers added command shims.
     $machinePath = [Environment]::GetEnvironmentVariable("Path", [EnvironmentVariableTarget]::Machine)
     $userPath = [Environment]::GetEnvironmentVariable("Path", [EnvironmentVariableTarget]::User)
-    $env:Path = @($machinePath, $userPath, $env:Path) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique -join ";"
+    $pathParts = @($machinePath, $userPath, $env:Path) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+    $env:Path = $pathParts -join ";"
 
     $codeCliPath = Get-VSCodeCliPath
     $gitBashPath = Get-GitBashPath
