@@ -38,8 +38,21 @@ try {
     $setup = Get-Content -LiteralPath (Join-Path $repoRoot 'setup.ps1') -Raw
     $sync = Get-Content -LiteralPath (Join-Path $repoRoot 'sync.ps1') -Raw
     $builder = Get-Content -LiteralPath (Join-Path $repoRoot 'Prepare-OfflineKit.ps1') -Raw
-    foreach ($check in @(@($bat, 'install-offline.ps1', 'BAT entry point'), @($installer, '--noWeb', 'Build Tools offline mode'), @($installer, '/LOADINF=', 'Git unattended options'), @($setup, 'OfflineRoot', 'Setup offline parameter'), @($sync, 'OfflineRoot', 'Sync offline parameter'), @($sync, 'Using local clangd archive from the offline kit.', 'Local clangd source'), @($sync, 'Installing offline extension:', 'Local extension source'), @($sync, 'clangd.useScriptAsExecutable', 'clangd MSVC wrapper'), @($builder, '--verify', 'Visual Studio layout verification'))) {
-        if ($check[0].Contains($check[1])) { Pass $check[2] } else { Fail ($check[2] + ' missing token: ' + $check[1]) }
+    $checks = @(
+        [pscustomobject]@{ Text = $bat; Token = 'install-offline.ps1'; Label = 'BAT entry point' },
+        [pscustomobject]@{ Text = $bat; Token = '3010'; Label = 'BAT restart-required handling' },
+        [pscustomobject]@{ Text = $installer; Token = '--noWeb'; Label = 'Build Tools offline mode' },
+        [pscustomobject]@{ Text = $installer; Token = '/LOADINF='; Label = 'Git unattended options' },
+        [pscustomobject]@{ Text = $setup; Token = 'OfflineRoot'; Label = 'Setup offline parameter' },
+        [pscustomobject]@{ Text = $sync; Token = 'OfflineRoot'; Label = 'Sync offline parameter' },
+        [pscustomobject]@{ Text = $sync; Token = 'Using local clangd archive from the offline kit.'; Label = 'Local clangd source' },
+        [pscustomobject]@{ Text = $sync; Token = 'Installing offline extension:'; Label = 'Local extension source' },
+        [pscustomobject]@{ Text = $sync; Token = 'clangd.useScriptAsExecutable'; Label = 'clangd MSVC wrapper' },
+        [pscustomobject]@{ Text = $builder; Token = '--verify'; Label = 'Visual Studio layout verification' }
+    )
+    foreach ($check in $checks) {
+        if ($check.Text.Contains($check.Token)) { Pass $check.Label }
+        else { Fail ($check.Label + ' missing token: ' + $check.Token) }
     }
     $components = @('Microsoft.VisualStudio.Component.VC.Tools.x86.x64','Microsoft.VisualStudio.Component.VC.CMake.Project','Microsoft.VisualStudio.Component.Windows11SDK.26100')
     foreach ($component in $components) {
@@ -119,7 +132,7 @@ try {
 catch {
     Write-Host ('VERIFICATION FAILED: ' + $_.Exception.Message) -ForegroundColor Red
     $failures | ForEach-Object { Write-Host (' - ' + $_) -ForegroundColor Red }
-    exit 1
+    throw
 }
 finally {
     if (Test-Path -LiteralPath $scratchRoot) {
