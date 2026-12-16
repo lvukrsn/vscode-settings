@@ -18,6 +18,12 @@ $offlineExtensionMap = @{}
 $offlineClangdArchivePath = $null
 
 function Get-CurlExecutablePath {
+    # Prefer the exact path resolved by the top-level installer.
+    if (-not [string]::IsNullOrWhiteSpace($env:MOSPOLYTECH_CURL_PATH) -and
+        (Test-Path -LiteralPath $env:MOSPOLYTECH_CURL_PATH -PathType Leaf)) {
+        return (Resolve-Path -LiteralPath $env:MOSPOLYTECH_CURL_PATH).Path
+    }
+
     $command = Get-Command "curl.exe" -ErrorAction SilentlyContinue
     if ($command -and $command.Source -and (Test-Path -LiteralPath $command.Source -PathType Leaf)) {
         return (Resolve-Path -LiteralPath $command.Source).Path
@@ -50,6 +56,7 @@ function Get-CurlExecutablePath {
 
     foreach ($gitRoot in ($gitRoots | Select-Object -Unique)) {
         foreach ($relativePath in @(
+            "ucrt64\bin\curl.exe",
             "mingw64\bin\curl.exe",
             "usr\bin\curl.exe",
             "bin\curl.exe"
@@ -63,7 +70,6 @@ function Get-CurlExecutablePath {
 
     return $null
 }
-
 
 $curlExePath = Get-CurlExecutablePath
 
