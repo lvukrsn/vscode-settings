@@ -6,7 +6,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$script:ownsOutputDirectory = $false
+$script:kitBuildSucceeded = $false
 
+try {
 $repoRoot = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 $outputFull = [System.IO.Path]::GetFullPath($OutputPath).TrimEnd('\')
 $repoPrefix = $repoRoot.TrimEnd('\') + '\'
@@ -46,6 +49,7 @@ if (Test-Path -LiteralPath $outputFull) {
 }
 else {
     New-Item -ItemType Directory -Path $outputFull -Force | Out-Null
+    $script:ownsOutputDirectory = $true
 }
 
 $payloadRoot = Join-Path $outputFull "payload"
@@ -349,3 +353,12 @@ Write-Host "Extensions: $($extensionManifest.Count)"
 Write-Host "Payload files: $($fileManifest.Count)"
 Write-Host "Manifest: $manifestPath"
 Write-Host "Copy the entire folder to an external drive. Run install.bat on the clean Windows computer."
+$script:kitBuildSucceeded = $true
+}
+catch {
+    if ($script:ownsOutputDirectory -and -not $script:kitBuildSucceeded -and $outputFull -and (Test-Path -LiteralPath $outputFull)) {
+        Remove-Item -LiteralPath $outputFull -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Warning "Removed incomplete temporary OfflineKit output after failure: $outputFull"
+    }
+    throw
+}
