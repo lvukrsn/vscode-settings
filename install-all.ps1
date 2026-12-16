@@ -115,6 +115,88 @@ function Get-GitBashPath {
     return $null
 }
 
+
+function ConvertTo-MosPolytechProcessArgument {
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Argument)
+
+    # Quote an argument using the Windows command-line escaping rules.
+    $builder = New-Object System.Text.StringBuilder
+    $backslash = [string][char]92
+    $backslashCount = 0
+
+    [void]$builder.Append('"')
+    foreach ($character in $Argument.ToCharArray()) {
+        if ([int]$character -eq 92) {
+            $backslashCount++
+            continue
+        }
+
+        if ([int]$character -eq 34) {
+            if ($backslashCount -gt 0) {
+                [void]$builder.Append($backslash * (2 * $backslashCount + 1))
+            }
+            else {
+                [void]$builder.Append($backslash)
+            }
+            [void]$builder.Append('"')
+            $backslashCount = 0
+            continue
+        }
+
+        if ($backslashCount -gt 0) {
+            [void]$builder.Append($backslash * $backslashCount)
+            $backslashCount = 0
+        }
+        [void]$builder.Append($character)
+    }
+
+    if ($backslashCount -gt 0) {
+        [void]$builder.Append($backslash * (2 * $backslashCount))
+    }
+    [void]$builder.Append('"')
+    return $builder.ToString()
+}
+
+function Invoke-MosPolytechCurl {
+    param(
+        [Parameter(Mandatory = $true)][string]$ExecutablePath,
+        [Parameter(Mandatory = $true)][string[]]$Arguments
+    )
+
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $ExecutablePath
+    $startInfo.Arguments = (($Arguments | ForEach-Object {
+        ConvertTo-MosPolytechProcessArgument -Argument ([string]$_)
+    }) -join " ")
+    $startInfo.UseShellExecute = $false
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.CreateNoWindow = $true
+
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+
+    try {
+        if (-not $process.Start()) {
+            throw "Could not start curl.exe: $ExecutablePath"
+        }
+
+        # Read both redirected streams asynchronously to avoid pipe deadlocks.
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        $process.WaitForExit()
+
+        return [pscustomobject]@{
+            ExitCode = $process.ExitCode
+            StandardOutput = $stdoutTask.Result
+            StandardError = $stderrTask.Result
+        }
+    }
+    finally {
+        $process.Dispose()
+    }
+}
+
 function Get-VSCodeCliPath {
     $programFiles = [Environment]::GetFolderPath("ProgramFiles")
     $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
@@ -601,9 +683,20 @@ try {
     }
 
     $env:MOSPOLYTECH_CURL_PATH = $curlExePath
-    $curlVersionOutput = & $curlExePath --version 2>&1 | Select-Object -First 1
-    if ($LASTEXITCODE -ne 0) {
-        throw "The detected curl.exe could not start: $curlExePath"
+    $curlVersionResult = Invoke-MosPolytechCurl -ExecutablePath $curlExePath -Arguments @("--version")
+    if ($curlVersionResult.ExitCode -ne 0) {
+        $curlError = ([string]$curlVersionResult.StandardError).Trim()
+        if ([string]::IsNullOrWhiteSpace($curlError)) {
+            $curlError = "No diagnostic output was returned."
+        }
+        throw "The detected curl.exe could not start (exit code $($curlVersionResult.ExitCode)): $curlError"
+    }
+
+    $curlVersionOutput = $curlVersionResult.StandardOutput -split "\r?\n" |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+        Select-Object -First 1
+    if (-not $curlVersionOutput) {
+        throw "curl.exe exited successfully but did not return its version: $curlExePath"
     }
     Write-Host "Detected download tool: $curlVersionOutput ($curlExePath)" -ForegroundColor Green
 
