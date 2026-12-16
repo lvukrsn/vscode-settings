@@ -619,7 +619,8 @@ foreach ($fileName in @("settings.json", "keybindings.json")) {
     }
 }
 
-Set-Content -LiteralPath (Join-Path $userTarget "settings.json") -Value $settingsJson -Encoding UTF8
+try {
+    Set-Content -LiteralPath (Join-Path $userTarget "settings.json") -Value $settingsJson -Encoding UTF8
 Copy-Item -LiteralPath (Join-Path $userSource "keybindings.json") -Destination (Join-Path $userTarget "keybindings.json") -Force
 
 Write-Host "Applied shared VS Code user settings."
@@ -685,4 +686,48 @@ if ($WorkspacePath) {
     Write-Host "Applied PowerShell build orchestrator to: $buildPowerShellTarget"
 }
 
+catch {
+    $originalError = $_
+    Write-Warning "Configuration application failed. Restoring the previous VS Code settings and workspace files..."
 
+    foreach ($fileName in @("settings.json", "keybindings.json")) {
+        $targetFile = Join-Path $userTarget $fileName
+        $backupFile = Join-Path $backupRoot $fileName
+
+        if (Test-Path -LiteralPath $backupFile -PathType Leaf) {
+            Copy-Item -LiteralPath $backupFile -Destination $targetFile -Force
+        }
+        elseif (Test-Path -LiteralPath $targetFile -PathType Leaf) {
+            Remove-Item -LiteralPath $targetFile -Force
+        }
+    }
+
+    if ($WorkspacePath) {
+        $vscodeTarget = Join-Path $WorkspacePath ".vscode"
+        $vscodeBackup = Join-Path $backupRoot "workspace\.vscode"
+
+        if (Test-Path -LiteralPath $vscodeBackup -PathType Container) {
+            if (Test-Path -LiteralPath $vscodeTarget -PathType Container) {
+                Remove-Item -LiteralPath $vscodeTarget -Recurse -Force
+            }
+            Copy-Item -LiteralPath $vscodeBackup -Destination $WorkspacePath -Recurse -Force
+        }
+        elseif (Test-Path -LiteralPath $vscodeTarget -PathType Container) {
+            Remove-Item -LiteralPath $vscodeTarget -Recurse -Force
+        }
+
+        $buildScriptTarget = Join-Path $WorkspacePath "build-msvc.bat"
+        $buildScriptBackup = Join-Path $backupRoot "workspace\build-msvc.bat"
+
+        if (Test-Path -LiteralPath $buildScriptBackup -PathType Leaf) {
+            Copy-Item -LiteralPath $buildScriptBackup -Destination $buildScriptTarget -Force
+        }
+        elseif (Test-Path -LiteralPath $buildScriptTarget -PathType Leaf) {
+            Remove-Item -LiteralPath $buildScriptTarget -Force
+        }
+    }
+
+    Write-Warning "The previous VS Code settings and workspace configuration were restored."
+    Write-Warning "CMake build directories and compilation databases are intentionally preserved for diagnosis; they are not rolled back."
+    throw $originalError
+}
