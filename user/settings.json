@@ -17,5 +17,27 @@
     "workbench.colorTheme": "Noctis Bordo",
     "workbench.editor.enablePreview": false,
     "workbench.editor.enablePreviewFromCodeNavigation": false,
-    "cmake.generator": "Ninja"
+    "cmake.generator": "Ninja",
+    "terminal.integrated.profiles.windows": {
+        "PowerShell": {
+            "source": "PowerShell",
+            "icon": "terminal-powershell"
+        },
+        "Command Prompt": {
+            "path": [
+                "${env:windir}\\Sysnative\\cmd.exe",
+                "${env:windir}\\System32\\cmd.exe"
+            ],
+            "args": [],
+            "icon": "terminal-cmd"
+        },
+        "Git Bash": {
+            "args": [
+                "--login",
+                "-i"
+            ],
+            "icon": "terminal-bash"
+        }
+    },
+    "terminal.integrated.defaultProfile.windows": "Git Bash"
 }

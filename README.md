@@ -6,7 +6,7 @@ The default C++ language server is **clangd 23.1.0**. Microsoft C/C++ remains in
 
 ## What setup configures
 
-- Shared VS Code preferences and keybindings from `user/`, plus optional UI differences from `machines/`.
+- Shared VS Code preferences and keybindings from `user/`, plus optional UI differences from `machines/`. Git Bash is the default integrated terminal for every device profile; its path is detected dynamically from Git for Windows. PowerShell and Command Prompt remain available as alternatives.
 - Visual Studio Build Tools, MSVC, CMake, Ninja, and Windows SDK detection. No machine-specific user names, drive letters, or Visual Studio paths are committed.
 - Official Windows x64 clangd 23.1.0 archive download, SHA-256 verification, and installation under `%LOCALAPPDATA%\Programs\clangd\23.1.0\`.
 - Pinned clangd VS Code extension 0.6.0 installed from a locally downloaded and validated VSIX. The installer uses `curl.exe` rather than relying on VS Code's Marketplace TLS implementation. Microsoft C/C++ 1.35.6 is also installed from a validated VSIX for Windows debugging.
@@ -20,7 +20,7 @@ The repository contains settings and scripts only. It never stores project sourc
 ## Requirements
 
 - Windows 10/11 x64.
-- Visual Studio Code and Git for Windows.
+- Visual Studio Code and Git for Windows (Git Bash is the default integrated terminal; PowerShell and Command Prompt remain available).
 - Visual Studio Build Tools with the C++ workload, MSVC x64/x86 build tools, Windows SDK, and C++ CMake tools component. The full Visual Studio IDE is not required.
 - `curl.exe` for the pinned clangd and C++ extension downloads.
 - MSVC x64 debug libraries (including `msvcrtd.lib`) for `cppvsdbg`.

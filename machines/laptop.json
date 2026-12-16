@@ -1,26 +1,5 @@
 {
     "cmake.modifyLists.addNewSourceFiles": "no",
     "cmake.modifyLists.removeDeletedSourceFiles": "no",
-    "workbench.browser.showInTitleBar": false,
-    "terminal.integrated.profiles.windows": {
-        "PowerShell": {
-            "source": "PowerShell",
-            "icon": "terminal-powershell"
-        },
-        "Command Prompt": {
-            "path": [
-                "${env:windir}\\Sysnative\\cmd.exe",
-                "${env:windir}\\System32\\cmd.exe"
-            ],
-            "args": [],
-            "icon": "terminal-cmd"
-        },
-        "Git Bash": {
-            "args": [
-                "--login",
-                "-i"
-            ]
-        }
-    },
-    "terminal.integrated.defaultProfile.windows": "Git Bash"
+    "workbench.browser.showInTitleBar": false
 }
