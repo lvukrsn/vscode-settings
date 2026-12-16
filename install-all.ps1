@@ -229,7 +229,8 @@ function Install-GitForWindows {
     $process = Start-Process -FilePath $gitInstaller -ArgumentList "/VERYSILENT /NORESTART /NOCANCEL /SP-" -Wait -PassThru
 
     if ($process.ExitCode -in @(3010, 1641)) {
-        Write-Warning "Git installation requires a restart. Restart Windows and run install-all.ps1 again."
+        Write-Warning "Git installation requires a restart. Restart Windows, then repeat the one-command launcher from README.md."
+        Write-Host "Installer source currently running: $PSCommandPath" -ForegroundColor Yellow
         return $false
     }
     if ($process.ExitCode -ne 0) {
@@ -348,6 +349,9 @@ function Get-LocalRepository {
 
         & git.exe clone --depth 1 --branch $repositoryBranch --single-branch $repositoryUrl $localRepository
         if ($LASTEXITCODE -ne 0) {
+            if (Test-Path -LiteralPath $localRepository) {
+                Remove-Item -LiteralPath $localRepository -Recurse -Force -ErrorAction SilentlyContinue
+            }
             throw "Could not clone the private GitHub repository. Check repository access and the read-only token."
         }
     }
