@@ -88,9 +88,13 @@ $clangdArchiveUrl = "https://github.com/clangd/clangd/releases/download/$clangdV
 $clangdArchiveSha256 = "23412a240756a162e7b98a282f36aa2a23a88db5ce16a0cbc4fef7253768c810"
 $clangdInstallRoot = Join-Path $env:LOCALAPPDATA "Programs\clangd\$clangdVersion"
 $clangdExe = Join-Path $clangdInstallRoot "bin\clangd.exe"
+$clangdBuiltinIncludes = Join-Path $clangdInstallRoot "lib\clang\23\include"
 $clangdIsValid = $false
 
-if (Test-Path -LiteralPath $clangdExe -PathType Leaf) {
+if (
+    (Test-Path -LiteralPath $clangdExe -PathType Leaf) -and
+    (Test-Path -LiteralPath $clangdBuiltinIncludes -PathType Container)
+) {
     $installedClangdVersion = (& $clangdExe --version 2>&1 | Select-Object -First 1)
     $clangdIsValid = ($installedClangdVersion -match "clangd version $([regex]::Escape($clangdVersion))(\s|$)")
 }
@@ -143,8 +147,11 @@ if (-not $clangdIsValid) {
     }
 }
 
-if (-not (Test-Path -LiteralPath $clangdExe -PathType Leaf)) {
-    throw "clangd installation is incomplete: $clangdExe"
+if (
+    (-not (Test-Path -LiteralPath $clangdExe -PathType Leaf)) -or
+    (-not (Test-Path -LiteralPath $clangdBuiltinIncludes -PathType Container))
+) {
+    throw "clangd installation is incomplete: expected clangd.exe and builtin headers under $clangdInstallRoot"
 }
 
 $clangdVersionOutput = (& $clangdExe --version 2>&1 | Select-Object -First 1)

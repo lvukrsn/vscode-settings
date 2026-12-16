@@ -22,12 +22,12 @@ The repository contains settings and scripts only. It never stores project sourc
 - Windows 10/11 x64.
 - Visual Studio Code and Git for Windows.
 - Visual Studio Build Tools with the C++ workload, MSVC x64/x86 build tools, Windows SDK, and C++ CMake tools component. The full Visual Studio IDE is not required.
-- `curl.exe` for the pinned clangd downloads.
+- `curl.exe` for the pinned clangd and C++ extension downloads.
 - MSVC x64 debug libraries (including `msvcrtd.lib`) for `cppvsdbg`.
 
 ## First-time setup
 
-Clone both private repositories into the same parent folder (default: `%USERPROFILE%\source\repos`):
+Clone the public project repository and your private settings repository into the same parent folder (default: `%USERPROFILE%\source\repos`):
 
 ```powershell
 New-Item -ItemType Directory -Force "$HOME\source\repos" | Out-Null
