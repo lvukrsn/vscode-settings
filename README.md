@@ -17,8 +17,8 @@ There are three installation paths:
 3. Installs all extensions listed in `extensions.txt`. The required clangd extension 0.6.0 and Microsoft C/C++ 1.35.6 are verified before active settings change.
 4. Creates a `clangd-msvc.cmd` launcher beside clangd. It initializes the selected MSVC environment through `VsDevCmd.bat` so clangd can find MSVC standard library headers. After installation, clangd and its headers run locally without internet access.
 5. Applies shared user settings, keybindings, themes, and Git Bash as the default integrated terminal.
-6. Applies workspace files and prepares C++20 and SeaBattle C++17 compilation databases when a `polytech_lab` workspace is supplied. CMake configuration is performed; programs are not compiled.
-7. When a project workspace is supplied or auto-detected, opens that exact project root in a new VS Code window after setup and creates a desktop shortcut named **MosPolytech C++ Labs**. Use that window/shortcut for F5 so VS Code loads the project's `.vscode/launch.json`; opening the parent `source/repos` folder instead does not load the nested project's debugger configuration.
+6. Configures the exact folder supplied through `-WorkspacePath`. If its root contains `CMakeLists.txt`, the CMake/Ninja workflow is used. Otherwise, a generic MSVC workflow is installed: F5 compiles all `.cpp` translation units and local `.lib` files in the active file's folder, then launches the executable in an external console. Keep independent labs in separate folders so unrelated `main()` functions are not linked together.
+7. When `-WorkspacePath` is supplied, opens that exact folder in a new VS Code window after setup and creates a desktop shortcut named **MosPolytech C++ Labs**. The path is not hardcoded to `polytech_lab` and can be any folder containing the user's labs.
 8. Backs up existing user and workspace configuration before replacement and restores it if configuration application fails.
 9. Does not copy or modify project source code. Sign in to GitHub and Copilot separately on each computer.
 
@@ -63,7 +63,7 @@ The public launcher requires no GitHub login, token, or preinstalled Git. It dow
 - **Windows 11:** reuses a complete installed Visual Studio instance or adds the missing components to it. If no compatible instance exists, it installs current Visual Studio Build Tools and Windows SDK 10.0.26100.
 - Installs the pinned clangd release and all extensions in `extensions.txt`.
 - Applies the shared VS Code settings, keybindings, and Git Bash as the integrated terminal.
-- Detects a `polytech_lab` project in the standard locations and configures it when found. No project source code is downloaded or modified.
+- Does not select or open a project automatically. Pass `-WorkspacePath` to configure the user's actual lab folder; no project source code is downloaded or modified.
 
 Visual Studio Setup may show its own progress window. Do not close it. If the Git installer requests a restart before the repository has been cloned, restart Windows and repeat the launcher block above. If Visual Studio Setup requests a restart, restart Windows and run `%USERPROFILE%\source\repos\vscode-settings\install-all.ps1` again from an elevated PowerShell window. The installer detects already installed components and continues. Logs are saved under `%LOCALAPPDATA%\MosPolytech\InstallLogs`.
 
@@ -119,10 +119,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\setup.ps1"
 
 This manual path does not install or modify Visual Studio components. For a computer that needs MSVC, the Windows SDK, CMake, or Ninja, use `install-all.ps1` instead.
 
-If `polytech_lab` is located at `$HOME\source\repos\polytech_lab` or beside `vscode-settings`, the script detects it automatically. Otherwise, user-level settings are configured and workspace-specific files are skipped. To configure a project explicitly:
+If you run `setup.ps1` without `-WorkspacePath`, only user-level settings and extensions are configured. To configure the actual folder containing the friend's labs, pass that folder explicitly. For example, to use `source\repos` as the root of several separate lab folders:
 
 ```powershell
-.\setup.ps1 -WorkspacePath "D:\Projects\polytech_lab"
+.\setup.ps1 -WorkspacePath "$HOME\source\repos"
 ```
 
 ### Install missing C++ components
@@ -132,18 +132,16 @@ The recommended `install-all.ps1` command detects an existing Visual Studio edit
 ## C++ language tooling
 
 - **clangd 23.1.0** provides completion, signature help, navigation, live diagnostics, background indexing, and Quick Fix actions. On Windows, it starts through the generated MSVC launcher, which initializes the selected Build Tools environment and makes MSVC standard library headers available.
-- The root CMake project uses C++20. The independent `lab10_sea_battle` project uses C++17. clangd uses the nearest `build/compile_commands.json`.
+- In a CMake workspace, the root project uses C++20 and the independent SeaBattle project uses C++17; clangd uses the nearest `build/compile_commands.json`. In a generic workspace, F5 compiles all C++ source files and local `.lib` files beside the active `.cpp`; place each independent lab in its own folder.
 - **Microsoft C/C++** remains installed for the native Windows debugger (`cppvsdbg`). Its IntelliSense engine and diagnostics are disabled in this workspace so clangd is the only C++ language server.
 - CMake automatic configure-on-open/edit is disabled. The shared build launcher owns configuration and preserves a build directory if its toolchain marker does not match.
 
 ## Build and run
 
-Open the `polytech_lab` folder in VS Code.
+Open the folder that contains the user's labs in VS Code (for example, `$HOME\source\repos`).
 
-- `Alt+Q` builds and starts the active root C++ program.
-- `CMake: Build all` builds the root labs.
-- `SeaBattle: Build Server` builds the SeaBattle server.
-- `SeaBattle: Build Tests` builds the SeaBattle tests.
+- In a generic workspace, F5 selects the `cppvsdbg` MSVC debugger, builds the C++ files and local `.lib` files in the active file's folder, and starts the program in an external Windows console.
+- This generic build is intended for ordinary lab folders with one executable entry point. For projects with multiple targets, custom DLL build steps, or a CMakeLists.txt at the workspace root, use the CMake/project-specific workflow.
 
 ## Updating
 
