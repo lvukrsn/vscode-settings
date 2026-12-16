@@ -64,17 +64,16 @@ function Get-GitBashPath {
             }
         }
 
-        $execPathOutput = @(& $gitPath --exec-path 2>$null)
-        $execPathExitCode = $LASTEXITCODE
-        $execPath = ($execPathOutput -join [Environment]::NewLine).Trim()
-        if ($execPathExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($execPath)) {
-            $gitRoot = $execPath.Trim()
-            for ($level = 0; $level -lt 3; $level++) {
-                $gitRoot = Split-Path -Parent $gitRoot
-            }
+        # Resolve Git Bash from the Git executable's installation tree.
+        # Avoid starting Git only to discover its exec-path.
+        $gitRootCandidates = @(
+            (Split-Path -Parent $gitDirectory),
+            (Split-Path -Parent (Split-Path -Parent $gitDirectory))
+        ) | Select-Object -Unique
 
+        foreach ($gitRootCandidate in $gitRootCandidates) {
             foreach ($relativePath in @("bin\bash.exe", "usr\bin\bash.exe")) {
-                $candidate = Join-Path $gitRoot $relativePath
+                $candidate = Join-Path $gitRootCandidate $relativePath
                 if (Test-Path -LiteralPath $candidate -PathType Leaf) {
                     return (Resolve-Path -LiteralPath $candidate).Path
                 }
