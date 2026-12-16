@@ -536,40 +536,154 @@ function Install-VisualStudioBuildTools {
     Write-Host "Complete Visual Studio C++ toolchain verified: $completePath" -ForegroundColor Green
     return $completePath
 }
-function Get-LocalRepository {
-    if (Test-Path -LiteralPath (Join-Path $localRepository ".git") -PathType Container) {
-        # Capture the complete native output before inspecting it. Do not pipe
-        # git into Select-Object -First 1: early pipeline termination can close
-        # the native stdout pipe and produce exit code -1.
-        $branchOutput = @(& git.exe -C $localRepository branch --show-current 2>$null)
-        $branchExitCode = $LASTEXITCODE
-        $currentBranch = ($branchOutput -join [Environment]::NewLine).Trim()
-        if ($branchExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($currentBranch)) {
-            throw "Could not read the branch of the existing configuration repository: $localRepository (git exit code $branchExitCode)"
+function Invoke-MosPolytechGit {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$Arguments
+    )
+
+    $executablePath = [string]$script:gitExePath
+    if ([string]::IsNullOrWhiteSpace($executablePath) -or
+        -not (Test-Path -LiteralPath $executablePath -PathType Leaf)) {
+        throw "The resolved Git executable is missing: '$executablePath'."
+    }
+
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $executablePath
+    $startInfo.Arguments = (($Arguments | ForEach-Object {
+        ConvertTo-MosPolytechProcessArgument -Argument ([string]$_)
+    }) -join " ")
+    $startInfo.UseShellExecute = $false
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.CreateNoWindow = $true
+
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+
+    try {
+        if (-not $process.Start()) {
+            throw "Could not start Git: $executablePath"
         }
-        if ($currentBranch.Trim() -ne $repositoryBranch) {
+
+        # Drain both pipes asynchronously before reading the exit code.
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        $process.WaitForExit()
+
+        return [pscustomobject]@{
+            ExitCode = $process.ExitCode
+            StandardOutput = $stdoutTask.Result
+            StandardError = $stderrTask.Result
+        }
+    }
+    finally {
+        $process.Dispose()
+    }
+}
+
+function Get-LocalRepository {
+    $repositoryGitDirectory = Join-Path $localRepository ".git"
+
+    if (Test-Path -LiteralPath $repositoryGitDirectory -PathType Container) {
+        # Use ProcessStartInfo for Git. Windows PowerShell 5.1 can report
+        # misleading native exit codes when stderr is redirected in a pipeline.
+        $rootResult = Invoke-MosPolytechGit -Arguments @(
+            "-C", $localRepository, "rev-parse", "--show-toplevel"
+        )
+        if ($rootResult.ExitCode -ne 0) {
+            $detail = ([string]$rootResult.StandardError).Trim()
+            throw "The existing folder is not a readable Git working tree: $localRepository. Git exit code: $($rootResult.ExitCode). $detail"
+        }
+
+        $reportedRoot = ([string]$rootResult.StandardOutput).Trim()
+        $expectedRoot = [IO.Path]::GetFullPath($localRepository).TrimEnd([IO.Path]::DirectorySeparatorChar)
+        $resolvedReportedRoot = [IO.Path]::GetFullPath($reportedRoot).TrimEnd([IO.Path]::DirectorySeparatorChar)
+        if (-not [string]::Equals(
+            $resolvedReportedRoot,
+            $expectedRoot,
+            [StringComparison]::OrdinalIgnoreCase
+        )) {
+            throw "Git resolved an unexpected working-tree root. Expected '$expectedRoot', received '$reportedRoot'."
+        }
+
+        $remoteResult = Invoke-MosPolytechGit -Arguments @(
+            "-C", $localRepository, "remote", "get-url", "origin"
+        )
+        if ($remoteResult.ExitCode -ne 0) {
+            $detail = ([string]$remoteResult.StandardError).Trim()
+            throw "Could not read the origin URL of the existing configuration repository. Git exit code: $($remoteResult.ExitCode). $detail"
+        }
+
+        $remoteUrl = ([string]$remoteResult.StandardOutput).Trim().TrimEnd("/")
+        $normalizedRemote = $remoteUrl
+        if ($normalizedRemote.EndsWith(".git", [StringComparison]::OrdinalIgnoreCase)) {
+            $normalizedRemote = $normalizedRemote.Substring(0, $normalizedRemote.Length - 4)
+        }
+        $allowedRemotes = @(
+            "https://github.com/lvukrsn/vscode-settings",
+            "http://github.com/lvukrsn/vscode-settings",
+            "git@github.com:lvukrsn/vscode-settings"
+        )
+        if ($normalizedRemote -notin $allowedRemotes) {
+            throw "The repository at '$localRepository' has an unexpected origin URL: '$remoteUrl'. Expected the public lvukrsn/vscode-settings repository."
+        }
+
+        $branchResult = Invoke-MosPolytechGit -Arguments @(
+            "-C", $localRepository, "branch", "--show-current"
+        )
+        if ($branchResult.ExitCode -ne 0) {
+            $detail = ([string]$branchResult.StandardError).Trim()
+            throw "Could not read the branch of the existing configuration repository: $localRepository (git exit code $($branchResult.ExitCode)). $detail"
+        }
+
+        $currentBranch = ([string]$branchResult.StandardOutput).Trim()
+        if ([string]::IsNullOrWhiteSpace($currentBranch)) {
+            throw "The existing configuration repository is in a detached-HEAD state. Check out '$repositoryBranch' before rerunning the installer."
+        }
+        if ($currentBranch -ne $repositoryBranch) {
             throw "A repository already exists at $localRepository on branch '$currentBranch'. Expected '$repositoryBranch'. Move it or choose another directory."
         }
 
-        $workingTreeChanges = @(& git.exe -C $localRepository status --porcelain 2>$null)
-        if ($LASTEXITCODE -ne 0) {
-            throw "Could not inspect the existing configuration repository: $localRepository"
+        $statusResult = Invoke-MosPolytechGit -Arguments @(
+            "-C", $localRepository, "status", "--porcelain"
+        )
+        if ($statusResult.ExitCode -ne 0) {
+            $detail = ([string]$statusResult.StandardError).Trim()
+            throw "Could not inspect the existing configuration repository: $localRepository (git exit code $($statusResult.ExitCode)). $detail"
         }
-        if ($workingTreeChanges.Count -gt 0) {
-            throw "The existing configuration repository has local changes. Commit or move them before rerunning the installer: $localRepository"
+
+        $workingTreeChanges = ([string]$statusResult.StandardOutput).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($workingTreeChanges)) {
+            throw ("The existing configuration repository has local changes. Commit or move them before rerunning the installer: {0}{1}{2}" -f $localRepository, [Environment]::NewLine, $workingTreeChanges)
         }
 
         Write-Stage "Updating the existing public configuration repository"
-        # Keep native Git output out of this function's success pipeline.
-        # The caller assigns Get-LocalRepository to a single string variable.
-        & git.exe -C $localRepository fetch --depth 1 origin $repositoryBranch | Out-Host
-        if ($LASTEXITCODE -ne 0) {
-            throw "Could not fetch the latest public configuration branch: $repositoryBranch"
+
+        $fetchResult = Invoke-MosPolytechGit -Arguments @(
+            "-C", $localRepository, "fetch", "--depth", "1", "origin", $repositoryBranch
+        )
+        if (-not [string]::IsNullOrWhiteSpace($fetchResult.StandardOutput)) {
+            Write-Host $fetchResult.StandardOutput.TrimEnd()
+        }
+        if (-not [string]::IsNullOrWhiteSpace($fetchResult.StandardError)) {
+            Write-Host $fetchResult.StandardError.TrimEnd() -ForegroundColor DarkGray
+        }
+        if ($fetchResult.ExitCode -ne 0) {
+            throw "Could not fetch the latest public configuration branch '$repositoryBranch' (git exit code $($fetchResult.ExitCode))."
         }
 
-        & git.exe -C $localRepository reset --hard ("origin/" + $repositoryBranch) | Out-Host
-        if ($LASTEXITCODE -ne 0) {
-            throw "Could not update the existing configuration repository to origin/$repositoryBranch"
+        $resetResult = Invoke-MosPolytechGit -Arguments @(
+            "-C", $localRepository, "reset", "--hard", ("origin/" + $repositoryBranch)
+        )
+        if (-not [string]::IsNullOrWhiteSpace($resetResult.StandardOutput)) {
+            Write-Host $resetResult.StandardOutput.TrimEnd()
+        }
+        if (-not [string]::IsNullOrWhiteSpace($resetResult.StandardError)) {
+            Write-Host $resetResult.StandardError.TrimEnd() -ForegroundColor DarkGray
+        }
+        if ($resetResult.ExitCode -ne 0) {
+            throw "Could not update the existing configuration repository to origin/$repositoryBranch (git exit code $($resetResult.ExitCode))."
         }
 
         return $localRepository
@@ -584,13 +698,21 @@ function Get-LocalRepository {
     $parent = Split-Path -Parent $localRepository
     New-Item -ItemType Directory -Path $parent -Force | Out-Null
 
-    # Clone progress is displayed on the host; it must not become a function return value.
-    & git.exe clone --depth 1 --branch $repositoryBranch --single-branch $repositoryUrl $localRepository | Out-Host
-    if ($LASTEXITCODE -ne 0) {
+    $cloneResult = Invoke-MosPolytechGit -Arguments @(
+        "clone", "--progress", "--depth", "1", "--branch", $repositoryBranch,
+        "--single-branch", $repositoryUrl, $localRepository
+    )
+    if (-not [string]::IsNullOrWhiteSpace($cloneResult.StandardOutput)) {
+        Write-Host $cloneResult.StandardOutput.TrimEnd()
+    }
+    if (-not [string]::IsNullOrWhiteSpace($cloneResult.StandardError)) {
+        Write-Host $cloneResult.StandardError.TrimEnd() -ForegroundColor DarkGray
+    }
+    if ($cloneResult.ExitCode -ne 0) {
         if (Test-Path -LiteralPath $localRepository) {
             Remove-Item -LiteralPath $localRepository -Recurse -Force -ErrorAction SilentlyContinue
         }
-        throw "Could not clone the public GitHub repository: $repositoryUrl"
+        throw "Could not clone the public GitHub repository: $repositoryUrl (git exit code $($cloneResult.ExitCode))."
     }
 
     if (-not (Test-Path -LiteralPath (Join-Path $localRepository ".git") -PathType Container)) {
@@ -599,7 +721,6 @@ function Get-LocalRepository {
 
     return $localRepository
 }
-
 
 function Assert-RepositoryPowerShellSyntax {
     param([Parameter(Mandatory = $true)][string]$RepositoryRoot)
@@ -676,9 +797,19 @@ try {
     $gitBinDirectory = Join-Path $gitRoot "bin"
     $env:Path = (@($gitCommandDirectory, $gitBinDirectory, $env:Path) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | Select-Object -Unique) -join ";"
 
-    if (-not (Get-Command "git.exe" -ErrorAction SilentlyContinue)) {
-        throw "Git for Windows was found at '$gitRoot', but git.exe is not available under its cmd/bin directories. Check the Git installation."
+    $gitExeCandidates = @(
+        (Join-Path $gitRoot "cmd\git.exe"),
+        (Join-Path $gitRoot "bin\git.exe")
+    )
+    $gitExePath = $gitExeCandidates |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+        Select-Object -First 1
+
+    if (-not $gitExePath) {
+        throw "Git for Windows was found at '$gitRoot', but git.exe is missing from its cmd/bin directories. Check the Git installation."
     }
+
+    $script:gitExePath = (Resolve-Path -LiteralPath $gitExePath).Path
 
     # Resolve curl.exe without adding Git's private runtime directories to PATH.
     # Git for Windows 2.56+ moved its MINGW64 runtime to UCRT64.
