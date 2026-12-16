@@ -18,6 +18,8 @@
     "workbench.editor.enablePreview": false,
     "workbench.editor.enablePreviewFromCodeNavigation": false,
     "cmake.generator": "Ninja",
+    "cmake.modifyLists.addNewSourceFiles": "ask",
+    "cmake.modifyLists.removeDeletedSourceFiles": "ask",
     "terminal.integrated.profiles.windows": {
         "PowerShell": {
             "source": "PowerShell",
