@@ -232,7 +232,7 @@ try {
         $buildToolsInstallPath = Join-Path ([Environment]::GetEnvironmentVariable("ProgramFiles(x86)")) "Microsoft Visual Studio\18\BuildTools"
         Write-Host "Installing Visual Studio Build Tools from the local layout..." -ForegroundColor Cyan
         $buildToolsArguments = @(
-            "--quiet", "--wait", "--norestart", "--noWeb",
+            "--passive", "--wait", "--norestart", "--noWeb",
             "--installPath", $buildToolsInstallPath,
             "--add", "Microsoft.VisualStudio.Workload.VCTools",
             "--add", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
