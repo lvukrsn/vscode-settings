@@ -227,6 +227,82 @@ function Get-CompleteBuildToolsPath {
         $programFilesX86 = [Environment]::GetFolderPath("ProgramFiles")
     }
 
+    # Windows 10's supported side-by-side installation has a deterministic
+    # VS 2022 Build Tools path. Check it directly before relying on vswhere JSON.
+    if ($isWindows10Host) {
+        $knownVs2022Root = Join-Path $programFilesX86 "Microsoft Visual Studio\2022\BuildTools"
+        if (Test-Path -LiteralPath $knownVs2022Root -PathType Container) {
+            $knownVsDevCmd = Join-Path $knownVs2022Root "Common7\Tools\VsDevCmd.bat"
+            $knownCMake = Join-Path $knownVs2022Root "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+            $knownNinja = Join-Path $knownVs2022Root "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
+            $knownMsvcRoot = Join-Path $knownVs2022Root "VC\Tools\MSVC"
+
+            $knownToolset = $null
+            if (Test-Path -LiteralPath $knownMsvcRoot -PathType Container) {
+                $knownToolset = Get-ChildItem -LiteralPath $knownMsvcRoot -Directory |
+                    Where-Object {
+                        $_.Name -match '^\d+(\.\d+)+$' -and
+                        (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\cl.exe") -PathType Leaf) -and
+                        (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\link.exe") -PathType Leaf) -and
+                        (Test-Path -LiteralPath (Join-Path $_.FullName "lib\x64\msvcrtd.lib") -PathType Leaf) -and
+                        (Test-Path -LiteralPath (Join-Path $_.FullName "include\vcruntime.h") -PathType Leaf)
+                    } |
+                    Sort-Object { [version]$_.Name } -Descending |
+                    Select-Object -First 1
+            }
+
+            $knownSdkRoot = Join-Path $programFilesX86 "Windows Kits\10"
+            $knownSdkInclude = Join-Path $knownSdkRoot "Include"
+            $knownSdk = $null
+            if (Test-Path -LiteralPath $knownSdkInclude -PathType Container) {
+                $knownSdkCandidates = @(
+                    Get-ChildItem -LiteralPath $knownSdkInclude -Directory |
+                        Where-Object {
+                            $_.Name -match '^10\.0\.\d+\.\d+$' -and
+                            ([version]$_.Name -ge [version]"10.0.19041.0")
+                        } |
+                        Sort-Object { [version]$_.Name } -Descending
+                )
+                foreach ($knownSdkCandidate in $knownSdkCandidates) {
+                    $knownLib = Join-Path $knownSdkRoot "Lib\$($knownSdkCandidate.Name)"
+                    $requiredKnownSdkPaths = @(
+                        (Join-Path $knownSdkCandidate.FullName "ucrt"),
+                        (Join-Path $knownSdkCandidate.FullName "shared"),
+                        (Join-Path $knownSdkCandidate.FullName "um"),
+                        (Join-Path $knownLib "ucrt\x64"),
+                        (Join-Path $knownLib "um\x64")
+                    )
+                    $knownSdkComplete = $true
+                    foreach ($requiredPath in $requiredKnownSdkPaths) {
+                        if (-not (Test-Path -LiteralPath $requiredPath -PathType Container)) {
+                            $knownSdkComplete = $false
+                            break
+                        }
+                    }
+                    if ($knownSdkComplete) {
+                        $knownSdk = $knownSdkCandidate
+                        break
+                    }
+                }
+            }
+
+            $knownMissing = @()
+            if (-not (Test-Path -LiteralPath $knownVsDevCmd -PathType Leaf)) { $knownMissing += $knownVsDevCmd }
+            if (-not (Test-Path -LiteralPath $knownCMake -PathType Leaf)) { $knownMissing += $knownCMake }
+            if (-not (Test-Path -LiteralPath $knownNinja -PathType Leaf)) { $knownMissing += $knownNinja }
+            if (-not $knownToolset) { $knownMissing += "A complete MSVC x64 toolset under $knownMsvcRoot" }
+            if (-not $knownSdk) { $knownMissing += "A complete Windows SDK 10.0.19041 or newer under $knownSdkRoot" }
+
+            if ($knownMissing.Count -eq 0) {
+                Write-Host "Detected complete Visual Studio 2022 Build Tools directly: $knownVs2022Root" -ForegroundColor Green
+                Write-Host "Detected MSVC: $($knownToolset.Name); Windows SDK: $($knownSdk.Name)" -ForegroundColor Green
+                return $knownVs2022Root
+            }
+
+            Write-Warning ("VS 2022 Build Tools folder exists, but these checks failed: " + ($knownMissing -join "; "))
+        }
+    }
+
     $vswhereCandidates = @(
         (Join-Path $programFilesX86 "Microsoft Visual Studio\Installer\vswhere.exe"),
         (Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Microsoft Visual Studio\Installer\vswhere.exe")
@@ -421,6 +497,13 @@ function Get-InstalledVisualStudioPath {
     $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
     if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
         $programFilesX86 = [Environment]::GetFolderPath("ProgramFiles")
+    }
+
+    if ($isWindows10Host) {
+        $knownVs2022Root = Join-Path $programFilesX86 "Microsoft Visual Studio\2022\BuildTools"
+        if (Test-Path -LiteralPath $knownVs2022Root -PathType Container) {
+            return $knownVs2022Root
+        }
     }
 
     $vswhereCandidates = @(
