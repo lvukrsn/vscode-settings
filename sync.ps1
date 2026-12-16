@@ -768,8 +768,10 @@ if ($InstallExtensions) {
 
         try {
             Write-Host "Downloading $extensionId@$extensionVersion..."
+            # The VSIX is already a ZIP archive. Do not request HTTP content encoding:
+            # some Git for Windows curl builds do not implement --compressed.
             $curlResult = Invoke-MosPolytechProcess -ExecutablePath $curlExePath -Arguments @(
-                "-fL", "--compressed", "--silent", "--show-error", "--retry", "2",
+                "-fL", "--silent", "--show-error", "--retry", "2",
                 "--connect-timeout", "20", "--max-time", "1800",
                 "-o", $downloadPath, $extensionUrl
             )
