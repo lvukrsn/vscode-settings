@@ -44,13 +44,7 @@ Open an elevated PowerShell window and run:
 
 The script downloads the VS Code and Git installers, the pinned clangd archive, the installed VSIX versions, and a Visual Studio Build Tools offline layout. It verifies signatures and hashes, then writes `offline-manifest.json`. The Visual Studio layout can be several gigabytes; choose a drive with ample free space and keep the folder path short.
 
-Run the consolidated repository checks:
-
-```powershell
-.\Test-OfflineKit.ps1
-```
-
-After the kit has been built, verify all payload hashes, installer signatures, clangd headers, and VSIX package identities:
+The builder automatically runs `Test-OfflineKit.ps1` after packaging. It checks every payload hash, installer signature, clangd headers, and VSIX package identity, and removes its temporary extraction folder. The verified payload is kept because it is the actual offline installer set needed by the target computer. To rerun the consolidated checks later:
 
 ```powershell
 .\Test-OfflineKit.ps1 -KitPath "D:\MosPolytech-OfflineKit"
@@ -58,13 +52,13 @@ After the kit has been built, verify all payload hashes, installer signatures, c
 
 On the clean target computer, copy the complete kit folder to an external drive and run `install.bat`. Confirm UAC prompts. If Build Tools reports that a restart is required, restart Windows and run `install.bat` again to finish the configuration. The Visual Studio layout is copied to a stable per-user path under `%LOCALAPPDATA%\MosPolytech\BuildToolsLayout` and should not be moved afterwards.
 
-For a disposable kit created only for testing, use a folder directly under `%TEMP%` named `MosPolytech-OfflineKit-Test-*`. After successful verification, it can be removed automatically with:
+For a disposable kit created only for testing, use a short path such as `C:\Temp\MosPolytech-OfflineKit-Test-01`. After successful verification, remove it with:
 
 ```powershell
-.\Test-OfflineKit.ps1 -KitPath "$env:TEMP\MosPolytech-OfflineKit-Test-01" -DeleteTestKit
+.\Test-OfflineKit.ps1 -KitPath "C:\Temp\MosPolytech-OfflineKit-Test-01" -DeleteTestKit
 ```
 
-Temporary extraction files created by the test script are always removed. A failed verification preserves the test kit for diagnosis.
+Temporary extraction files created by the test script are always removed. A failed verification preserves the test kit for diagnosis. Incomplete output created by the builder is removed automatically after a build or validation failure.
 
 ## First-time setup
 
@@ -77,7 +71,7 @@ If Git is already installed:
 ```powershell
 New-Item -ItemType Directory -Force "$HOME\source\repos" | Out-Null
 Set-Location "$HOME\source\repos"
-git clone --branch safety/two-phase-setup https://github.com/lvukrsn/vscode-settings.git
+git clone --branch feature/one-click-offline-kit https://github.com/lvukrsn/vscode-settings.git
 ```
 
 If Git is not installed yet, open this repository in a browser while signed in to GitHub, choose **Code → Download ZIP**, extract the archive, and open PowerShell in the extracted `vscode-settings` folder. The setup script will install Git for Windows.
