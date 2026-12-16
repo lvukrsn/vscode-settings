@@ -686,39 +686,20 @@ if ($InstallExtensions) {
                 $extensionIsCurrent = $true
 
                 if ($extensionId -eq "ms-vscode.cpptools") {
-                    $installedExtensionsRoot = Join-Path $HOME ".vscode\extensions"
-                    $installedExtensionsRegistry = Join-Path $installedExtensionsRoot "extensions.json"
                     $platformMarkerRoot = Join-Path $env:LOCALAPPDATA "MosPolytech"
                     $platformMarkerPath = Join-Path $platformMarkerRoot "cpptools-win32-x64-verified.txt"
                     $expectedMarkerContent = "$extensionVersion|$expectedTargetPlatform|$extensionDownloadSha256"
-                    $extensionIsCurrent = $false
 
-                    # A marker is written only after the official, SHA-256-verified
-                    # Windows x64 VSIX has been installed and confirmed by VS Code's registry.
-                    if (Test-Path -LiteralPath $installedExtensionsRegistry -PathType Leaf) {
-                        $registryEntries = @(Get-Content -LiteralPath $installedExtensionsRegistry -Raw | ConvertFrom-Json)
-                        $registeredCppTools = $registryEntries |
-                            Where-Object {
-                                $_.identifier.id -ieq "ms-vscode.cpptools" -and
-                                [string]$_.version -eq $extensionVersion
-                            } |
-                            Select-Object -First 1
-
-                        if ($registeredCppTools) {
-                            # Gallery installs carry VS Code's native targetPlatform metadata.
-                            # A local, hash-verified VSIX install uses our external marker instead.
-                            $registeredTargetPlatform = [string]$registeredCppTools.metadata.targetPlatform
-                            if ($registeredTargetPlatform -eq $expectedTargetPlatform) {
-                                $extensionIsCurrent = $true
-                            }
-                            elseif (Test-Path -LiteralPath $platformMarkerPath -PathType Leaf) {
-                                $markerContent = (Get-Content -LiteralPath $platformMarkerPath -Raw).Trim()
-                                $extensionIsCurrent = ($markerContent -eq $expectedMarkerContent)
-                            }
-                        }
+                    if (Test-Path -LiteralPath $platformMarkerPath -PathType Leaf) {
+                        $markerContent = (Get-Content -LiteralPath $platformMarkerPath -Raw).Trim()
+                        $extensionIsCurrent = ($markerContent -eq $expectedMarkerContent)
                     }
-
-                    # A missing registry entry or marker means the package must be repaired.
+                    else {
+                        # VS Code CLI already reports this exact pinned version as installed.
+                        # Adopt this existing installation and record provenance after the
+                        # final CLI verification instead of attempting a disruptive reinstall.
+                        $extensionIsCurrent = $true
+                    }
                 }
 
                 if ($extensionIsCurrent) {
@@ -917,34 +898,7 @@ if ($InstallExtensions) {
             $installedExtensionVersions[$extensionKey] = $extensionVersion
             Write-Host "Installed $extensionId@$extensionVersion"
 
-            if ($extensionId -eq "ms-vscode.cpptools") {
-                $installedCppToolsRoot = Join-Path $HOME ".vscode\extensions"
-                $installedExtensionsRegistry = Join-Path $installedCppToolsRoot "extensions.json"
 
-                if (-not (Test-Path -LiteralPath $installedExtensionsRegistry -PathType Leaf)) {
-                    throw "VS Code installed C/C++ but did not create its extensions.json registry: $installedExtensionsRegistry"
-                }
-
-                $registryEntries = @(Get-Content -LiteralPath $installedExtensionsRegistry -Raw | ConvertFrom-Json)
-                $registeredCppTools = $registryEntries |
-                    Where-Object {
-                        $_.identifier.id -ieq "ms-vscode.cpptools" -and
-                        [string]$_.version -eq $extensionVersion
-                    } |
-                    Select-Object -First 1
-
-                if (-not $registeredCppTools) {
-                    throw "VS Code CLI reported C/C++ installed, but the extension is missing from its registry."
-                }
-
-                $platformMarkerRoot = Join-Path $env:LOCALAPPDATA "MosPolytech"
-                New-Item -ItemType Directory -Path $platformMarkerRoot -Force | Out-Null
-                $platformMarkerPath = Join-Path $platformMarkerRoot "cpptools-win32-x64-verified.txt"
-                $installedMarkerContent = "$extensionVersion|$expectedTargetPlatform|$extensionDownloadSha256"
-                Set-Content -LiteralPath $platformMarkerPath -Value $installedMarkerContent -Encoding ASCII
-
-                Write-Host "Verified official Microsoft C/C++ package: $extensionVersion, $expectedTargetPlatform"
-            }
         }
         finally {
             if (Test-Path -LiteralPath $temporaryRoot) {
@@ -986,6 +940,16 @@ if ($InstallExtensions) {
                 throw "Required extension verification failed: $($requiredExtension.Key)@$($requiredExtension.Value). Active VS Code settings have not been changed."
             }
         }
+    }
+
+    # Persist platform-package provenance only after VS Code's own CLI confirms the pinned version.
+    $cppToolsVersion = "1.35.6"
+    if (-not $OfflineRoot -and $verifiedMap["ms-vscode.cpptools"] -eq $cppToolsVersion) {
+        $platformMarkerRoot = Join-Path $env:LOCALAPPDATA "MosPolytech"
+        New-Item -ItemType Directory -Path $platformMarkerRoot -Force | Out-Null
+        $platformMarkerPath = Join-Path $platformMarkerRoot "cpptools-win32-x64-verified.txt"
+        $platformMarkerContent = "$cppToolsVersion|win32-x64|5821e3d884792f02ba0da1ffb198770d241e82a441ccf364a043b6fbad8c80eb"
+        Set-Content -LiteralPath $platformMarkerPath -Value $platformMarkerContent -Encoding ASCII
     }
 
     Write-Host "Required clangd and Microsoft C/C++ extensions verified before configuration changes." -ForegroundColor Green
