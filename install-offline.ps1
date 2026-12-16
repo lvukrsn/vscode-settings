@@ -185,9 +185,10 @@ EnableFSMonitor=Disabled
 "@
         try {
             Set-Content -LiteralPath $gitOptionsPath -Value $gitOptions -Encoding ASCII
+            $loadInfArgument = '/LOADINF="' + $gitOptionsPath + '"'
             $gitArguments = @(
                 "/VERYSILENT", "/NORESTART", "/NOCANCEL", "/SP-",
-                "/LOADINF=$gitOptionsPath"
+                $loadInfArgument
             )
             $process = Start-Process -FilePath $gitInstaller -ArgumentList $gitArguments -Wait -PassThru
             if ($process.ExitCode -ne 0) {
