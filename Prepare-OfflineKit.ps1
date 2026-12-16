@@ -52,6 +52,7 @@ if (Test-Path -LiteralPath $outputFull) {
     if ($existing.Count -gt 0) {
         throw "Output folder is not empty. Choose a new folder or move the existing kit first: $outputFull"
     }
+    $script:ownsOutputDirectory = $true
 }
 else {
     New-Item -ItemType Directory -Path $outputFull -Force | Out-Null
