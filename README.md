@@ -2,18 +2,23 @@
 
 This repository contains one shared Windows configuration for the MosPolytech C++ labs. There are no per-device profiles: the same `setup.ps1` entry point detects the local environment and applies the same configuration on every supported computer.
 
-## What `setup.ps1` does
+## Installation modes
 
-1. Detects Visual Studio Code and Git Bash. If either is missing, it installs it through Windows Package Manager (`winget`):
-   - `Microsoft.VisualStudioCode`
-   - `Git.Git`
-2. Detects Visual Studio Build Tools and selects the newest complete MSVC x64 toolset by validating its compiler, linker, runtime library, and headers. It does **not** install or modify Build Tools, MSVC, Windows SDK, CMake, or Ninja.
-3. Reports all missing C++ components together and stops before applying the VS Code configuration if the toolchain is incomplete.
-4. Downloads the official Windows x64 clangd 23.1.0 archive, verifies its SHA-256 digest, and installs it under `%LOCALAPPDATA%\Programs\clangd\23.1.0\`.
-5. Installs the extensions listed in `extensions.txt` **before changing active VS Code settings**. clangd extension 0.6.0 and Microsoft C/C++ 1.35.6 are pinned; both versions are verified after installation. If a required extension cannot be installed or verified, the current user and workspace settings are left unchanged.
-6. Creates a `clangd-msvc.cmd` launcher beside clangd. It initializes the selected MSVC environment through `VsDevCmd.bat` before starting clangd, allowing the language server to find MSVC standard library headers. The launcher and existing VS Code configuration are backed up before changes. Shared user settings and keybindings are applied, with Git Bash as the default integrated terminal; PowerShell and Command Prompt remain available.
-7. Applies the workspace files and prepares C++20 and SeaBattle C++17 compilation databases. It configures CMake but does not compile programs. If applying settings or preparing either compilation database fails, the previous user settings, keybindings, workspace `.vscode` folder, root `build-msvc.bat`, and clangd launcher are restored from the backup.
-8. If `polytech_lab` is not present, it skips only the workspace-specific steps. VS Code user settings and extensions can still be configured.
+There are two supported installation paths:
+
+- **Online setup:** clone this repository and run `setup.ps1`. It can install VS Code and Git for Windows through `winget`, download clangd and the required extensions, and apply the shared configuration. Visual Studio Build Tools must already be installed.
+- **Offline setup:** prepare a complete OfflineKit once on an internet-connected Windows computer, copy it to an external drive, then run `install.bat` on a clean Windows x64 computer. The target computer installs from local files and does not need internet access.
+
+## What the configuration does
+
+1. Detects Visual Studio Build Tools and selects the newest complete MSVC x64 toolset by validating its compiler, linker, runtime library, and headers.
+2. Installs or uses the pinned official clangd 23.1.0 release and verifies its SHA-256 digest.
+3. Installs all extensions listed in `extensions.txt`. The required clangd extension 0.6.0 and Microsoft C/C++ 1.35.6 are verified before active settings change.
+4. Creates a `clangd-msvc.cmd` launcher beside clangd. It initializes the selected MSVC environment through `VsDevCmd.bat` so clangd can find MSVC standard library headers. After installation, clangd and its headers run locally without internet access.
+5. Applies shared user settings, keybindings, themes, and Git Bash as the default integrated terminal.
+6. Applies workspace files and prepares C++20 and SeaBattle C++17 compilation databases when a `polytech_lab` workspace is supplied. CMake configuration is performed; programs are not compiled.
+7. Backs up existing user and workspace configuration before replacement and restores it if configuration application fails.
+8. Does not copy or modify project source code. Sign in to GitHub and Copilot separately on each computer.
 
 Existing VS Code `settings.json`, `keybindings.json`, and workspace `.vscode` files are backed up under `%USERPROFILE%\VSCode-Settings-Backups\<timestamp>` before replacement. The shared user settings and keybindings are authoritative, so add personal preferences to this repository if they should be reproduced on every device.
 
@@ -22,15 +27,45 @@ The repository never stores project source code, build output, caches, downloade
 ## Requirements
 
 - Windows 10/11 x64.
-- `winget` is needed only when VS Code or Git for Windows is missing. It is provided by Microsoft's **App Installer**.
-- Visual Studio Build Tools with:
-  - MSVC x64/x86 build tools and the x64 debug runtime library (`msvcrtd.lib`);
-  - a Windows 10/11 SDK;
-  - `VsDevCmd.bat`;
-  - the **C++ CMake tools for Windows** component (CMake and Ninja).
-- Internet access for the initial clangd and extension downloads.
+- Windows 10/11 x64.
+- For online setup, internet access and Windows Package Manager (`winget`) may be needed for missing applications and package downloads.
+- For offline setup, prepare the complete OfflineKit in advance and keep the layout folder at the same path on the target computer for future Visual Studio component maintenance.
+- The Build Tools layout includes MSVC x64/x86, the Windows 11 SDK 10.0.26100, CMake, Ninja, and `VsDevCmd.bat`. The full Visual Studio IDE is not required.
+- Reserve substantial free disk space on the build computer for the offline layout and on the target computer for the installed C++ toolchain.
 
-The full Visual Studio IDE is not required. The Build Tools components must be installed manually in Visual Studio Installer. The setup script only detects and validates them.
+## Offline one-click deployment
+
+Prepare the complete offline kit on an internet-connected Windows x64 computer. All extensions from `extensions.txt` must already be installed in its VS Code profile.
+
+Open an elevated PowerShell window and run:
+
+```powershell
+.\Prepare-OfflineKit.ps1 -OutputPath "D:\MosPolytech-OfflineKit"
+```
+
+The script downloads the VS Code and Git installers, the pinned clangd archive, the installed VSIX versions, and a Visual Studio Build Tools offline layout. It verifies signatures and hashes, then writes `offline-manifest.json`. The Visual Studio layout can be several gigabytes; choose a drive with ample free space and keep the folder path short.
+
+Run the consolidated repository checks:
+
+```powershell
+.\Test-OfflineKit.ps1
+```
+
+After the kit has been built, verify all payload hashes, installer signatures, clangd headers, and VSIX package identities:
+
+```powershell
+.\Test-OfflineKit.ps1 -KitPath "D:\MosPolytech-OfflineKit"
+```
+
+On the clean target computer, copy the complete kit folder to an external drive and run `install.bat`. Confirm UAC prompts. If Build Tools reports that a restart is required, restart Windows and run `install.bat` again to finish the configuration. The Visual Studio layout is copied to a stable per-user path under `%LOCALAPPDATA%\MosPolytech\BuildToolsLayout` and should not be moved afterwards.
+
+For a disposable kit created only for testing, use a folder directly under `%TEMP%` named `MosPolytech-OfflineKit-Test-*`. After successful verification, it can be removed automatically with:
+
+```powershell
+.\Test-OfflineKit.ps1 -KitPath "$env:TEMP\MosPolytech-OfflineKit-Test-01" -DeleteTestKit
+```
+
+Temporary extraction files created by the test script are always removed. A failed verification preserves the test kit for diagnosis.
 
 ## First-time setup
 
