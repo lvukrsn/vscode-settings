@@ -81,13 +81,13 @@ finally {
 The installer then:
 
 - downloads and verifies the official Git for Windows and VS Code installers;
-- clones this private repository into \`%USERPROFILE%\source\repos\vscode-settings\`;
+- clones this private repository into `%USERPROFILE%\source\repos\vscode-settings`;
 - downloads and installs Visual Studio 2026 Build Tools with MSVC, Windows SDK 10.0.26100, CMake, and Ninja directly from Microsoft;
-- runs \`setup.ps1\` to install the pinned clangd release, all extensions in \`extensions.txt\`, Git Bash as the VS Code terminal, and the shared user settings/keybindings.
+- runs `setup.ps1` to install the pinned clangd release, all extensions in `extensions.txt`, Git Bash as the VS Code terminal, and the shared user settings/keybindings.
 
-No source project is copied. If the target computer already has a \`polytech_lab\` folder in one of the standard locations, setup detects it automatically. Otherwise, user-level settings and tools are installed, and a project can be configured later with \`setup.ps1 -WorkspacePath "D:\\Projects\\polytech_lab"\`.
+No source project is copied. If the target computer already has a `polytech_lab` folder in one of the standard locations, setup detects it automatically. Otherwise, user-level settings and tools are installed, and a project can be configured later with `setup.ps1 -WorkspacePath "D:\Projects\polytech_lab"`.
 
-If Visual Studio Setup requests a restart, restart Windows and run \`%USERPROFILE%\source\repos\vscode-settings\\install-all.ps1\` again from an elevated PowerShell window. The script detects already installed components and continues with the remaining configuration. The installation log is saved under \`%LOCALAPPDATA%\MosPolytech\InstallLogs\`.
+If the Git installer requests a restart before the repository has been cloned, restart Windows and repeat the launcher block above. If Visual Studio Setup requests a restart, restart Windows and run `%USERPROFILE%\source\repos\vscode-settings\install-all.ps1` again from an elevated PowerShell window. The script detects already installed components and continues with the remaining configuration. The installation log is saved under `%LOCALAPPDATA%\MosPolytech\InstallLogs`.
 
 The one-command installer requires the friend to have access to the private repository. If you need a no-token public installer, the repository (or a separate public bootstrap repository) must be made public deliberately; do not embed a personal access token in a script.
 
