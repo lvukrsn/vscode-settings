@@ -604,101 +604,149 @@ foreach ($configuration in $cppProperties.configurations) {
 $cppPropertiesJson = $cppProperties | ConvertTo-Json -Depth 20
 $null = $cppPropertiesJson | ConvertFrom-Json
 
-$timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
+$timestamp = "{0}-{1}" -f (Get-Date -Format "yyyyMMdd-HHmmss-fff"), ([guid]::NewGuid().ToString("N").Substring(0, 8))
 $backupRoot = Join-Path $env:USERPROFILE "VSCode-Settings-Backups\$timestamp"
 $userTarget = Join-Path $env:APPDATA "Code\User"
+$userTargetExisted = Test-Path -LiteralPath $userTarget -PathType Container
 
-New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
-New-Item -ItemType Directory -Path $userTarget -Force | Out-Null
+if ((Test-Path -LiteralPath $userTarget) -and -not $userTargetExisted) {
+    throw "The VS Code User settings path exists but is not a directory: $userTarget"
+}
+
+# Create a complete snapshot before changing any active VS Code configuration.
+New-Item -ItemType Directory -Path $backupRoot -ErrorAction Stop | Out-Null
 
 foreach ($fileName in @("settings.json", "keybindings.json")) {
     $currentFile = Join-Path $userTarget $fileName
 
     if (Test-Path -LiteralPath $currentFile) {
-        Copy-Item -LiteralPath $currentFile -Destination (Join-Path $backupRoot $fileName)
+        if (-not (Test-Path -LiteralPath $currentFile -PathType Leaf)) {
+            throw "Expected a file but found another item at: $currentFile"
+        }
+
+        $backupFile = Join-Path $backupRoot $fileName
+        Copy-Item -LiteralPath $currentFile -Destination $backupFile -ErrorAction Stop
+
+        if (-not (Test-Path -LiteralPath $backupFile -PathType Leaf)) {
+            throw "Failed to verify the backup copy: $backupFile"
+        }
     }
 }
-
-try {
-    Set-Content -LiteralPath (Join-Path $userTarget "settings.json") -Value $settingsJson -Encoding UTF8
-Copy-Item -LiteralPath (Join-Path $userSource "keybindings.json") -Destination (Join-Path $userTarget "keybindings.json") -Force
-
-Write-Host "Applied shared VS Code user settings."
-Write-Host "Backup created at: $backupRoot"
 
 if ($WorkspacePath) {
     $vscodeTarget = Join-Path $WorkspacePath ".vscode"
     $workspaceBackup = Join-Path $backupRoot "workspace"
 
     if (Test-Path -LiteralPath $vscodeTarget) {
-        New-Item -ItemType Directory -Path $workspaceBackup -Force | Out-Null
-        Copy-Item -LiteralPath $vscodeTarget -Destination (Join-Path $workspaceBackup ".vscode") -Recurse -Force
+        if (-not (Test-Path -LiteralPath $vscodeTarget -PathType Container)) {
+            throw "The workspace .vscode path exists but is not a directory: $vscodeTarget"
+        }
+
+        New-Item -ItemType Directory -Path $workspaceBackup -Force -ErrorAction Stop | Out-Null
+        $vscodeBackupTarget = Join-Path $workspaceBackup ".vscode"
+        Copy-Item -LiteralPath $vscodeTarget -Destination $vscodeBackupTarget -Recurse -Force -ErrorAction Stop
+
+        if (-not (Test-Path -LiteralPath $vscodeBackupTarget -PathType Container)) {
+            throw "Failed to verify the workspace .vscode backup: $vscodeBackupTarget"
+        }
     }
 
     $buildScriptTarget = Join-Path $WorkspacePath "build-msvc.bat"
 
     if (Test-Path -LiteralPath $buildScriptTarget) {
-        New-Item -ItemType Directory -Path $workspaceBackup -Force | Out-Null
-        Copy-Item -LiteralPath $buildScriptTarget -Destination (Join-Path $workspaceBackup "build-msvc.bat") -Force
-    }
+        if (-not (Test-Path -LiteralPath $buildScriptTarget -PathType Leaf)) {
+            throw "The workspace build-msvc.bat path exists but is not a file: $buildScriptTarget"
+        }
 
-    New-Item -ItemType Directory -Path $vscodeTarget -Force | Out-Null
+        New-Item -ItemType Directory -Path $workspaceBackup -Force -ErrorAction Stop | Out-Null
+        $buildScriptBackupTarget = Join-Path $workspaceBackup "build-msvc.bat"
+        Copy-Item -LiteralPath $buildScriptTarget -Destination $buildScriptBackupTarget -Force -ErrorAction Stop
 
-    foreach ($fileName in @("settings.json", "tasks.json", "launch.json")) {
-        Copy-Item -LiteralPath (Join-Path $workspaceSource $fileName) -Destination (Join-Path $vscodeTarget $fileName) -Force
-    }
-
-    Set-Content -LiteralPath (Join-Path $vscodeTarget "c_cpp_properties.json") -Value $cppPropertiesJson -Encoding UTF8
-    Copy-Item -LiteralPath $buildScriptSource -Destination $buildScriptTarget -Force
-    $buildPowerShellTarget = Join-Path $vscodeTarget "build-msvc.ps1"
-    Copy-Item -LiteralPath $buildPowerShellSource -Destination $buildPowerShellTarget -Force
-
-    # Prepare the root C++20 and nested SeaBattle C++17 compilation databases.
-    # This configures CMake only; it does not compile or link programs.
-    $windowsPowerShell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
-    if (-not (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
-        $windowsPowerShellCommand = Get-Command "powershell.exe" -ErrorAction SilentlyContinue
-        if ($windowsPowerShellCommand) {
-            $windowsPowerShell = $windowsPowerShellCommand.Source
+        if (-not (Test-Path -LiteralPath $buildScriptBackupTarget -PathType Leaf)) {
+            throw "Failed to verify the workspace launcher backup: $buildScriptBackupTarget"
         }
     }
-    if (-not (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
-        throw "Windows PowerShell was not found; cannot prepare CMake compilation databases."
-    }
-
-    Write-Host "Preparing root CMake compilation database..."
-    & $windowsPowerShell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $buildPowerShellTarget -ConfigureOnly
-    if ($LASTEXITCODE -ne 0) {
-        throw "Root CMake configuration failed with exit code $LASTEXITCODE."
-    }
-
-    $seaBattleProject = Join-Path $WorkspacePath "lab10_sea_battle"
-    if (Test-Path -LiteralPath (Join-Path $seaBattleProject "CMakeLists.txt") -PathType Leaf) {
-        Write-Host "Preparing SeaBattle C++17 compilation database..."
-        & $windowsPowerShell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $buildPowerShellTarget -ConfigureOnly -SeaBattle
-        if ($LASTEXITCODE -ne 0) {
-            throw "SeaBattle CMake configuration failed with exit code $LASTEXITCODE."
-        }
-    }
-
-    Write-Host "Applied workspace configuration to: $vscodeTarget"
-    Write-Host "Applied universal Build Tools launcher to: $buildScriptTarget"
-    Write-Host "Applied PowerShell build orchestrator to: $buildPowerShellTarget"
 }
 
+Write-Host "Complete configuration backup created at: $backupRoot"
+
+try {
+    New-Item -ItemType Directory -Path $userTarget -Force -ErrorAction Stop | Out-Null
+
+    Set-Content -LiteralPath (Join-Path $userTarget "settings.json") -Value $settingsJson -Encoding UTF8
+    Copy-Item -LiteralPath (Join-Path $userSource "keybindings.json") -Destination (Join-Path $userTarget "keybindings.json") -Force
+
+    Write-Host "Applied shared VS Code user settings."
+
+    if ($WorkspacePath) {
+        $vscodeTarget = Join-Path $WorkspacePath ".vscode"
+        New-Item -ItemType Directory -Path $vscodeTarget -Force | Out-Null
+
+        foreach ($fileName in @("settings.json", "tasks.json", "launch.json")) {
+            Copy-Item -LiteralPath (Join-Path $workspaceSource $fileName) -Destination (Join-Path $vscodeTarget $fileName) -Force
+        }
+
+        Set-Content -LiteralPath (Join-Path $vscodeTarget "c_cpp_properties.json") -Value $cppPropertiesJson -Encoding UTF8
+        Copy-Item -LiteralPath $buildScriptSource -Destination (Join-Path $WorkspacePath "build-msvc.bat") -Force
+
+        $buildPowerShellTarget = Join-Path $vscodeTarget "build-msvc.ps1"
+        Copy-Item -LiteralPath $buildPowerShellSource -Destination $buildPowerShellTarget -Force
+
+        # Prepare the root C++20 and nested SeaBattle C++17 compilation databases.
+        # This configures CMake only; it does not compile or link programs.
+        $windowsPowerShell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+        if (-not (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
+            $windowsPowerShellCommand = Get-Command "powershell.exe" -ErrorAction SilentlyContinue
+            if ($windowsPowerShellCommand) {
+                $windowsPowerShell = $windowsPowerShellCommand.Source
+            }
+        }
+        if (-not (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
+            throw "Windows PowerShell was not found; cannot prepare CMake compilation databases."
+        }
+
+        Write-Host "Preparing root CMake compilation database..."
+        & $windowsPowerShell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $buildPowerShellTarget -ConfigureOnly
+        if ($LASTEXITCODE -ne 0) {
+            throw "Root CMake configuration failed with exit code $LASTEXITCODE."
+        }
+
+        $seaBattleProject = Join-Path $WorkspacePath "lab10_sea_battle"
+        if (Test-Path -LiteralPath (Join-Path $seaBattleProject "CMakeLists.txt") -PathType Leaf) {
+            Write-Host "Preparing SeaBattle C++17 compilation database..."
+            & $windowsPowerShell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $buildPowerShellTarget -ConfigureOnly -SeaBattle
+            if ($LASTEXITCODE -ne 0) {
+                throw "SeaBattle CMake configuration failed with exit code $LASTEXITCODE."
+            }
+        }
+
+        Write-Host "Applied workspace configuration to: $vscodeTarget"
+        Write-Host "Applied universal Build Tools launcher to: $(Join-Path $WorkspacePath 'build-msvc.bat')"
+        Write-Host "Applied PowerShell build orchestrator to: $buildPowerShellTarget"
+    }
+
+    Write-Host "VS Code configuration changes completed successfully."
+}
 catch {
     $originalError = $_
+    $rollbackErrors = [System.Collections.Generic.List[string]]::new()
+
     Write-Warning "Configuration application failed. Restoring the previous VS Code settings and workspace files..."
 
     foreach ($fileName in @("settings.json", "keybindings.json")) {
         $targetFile = Join-Path $userTarget $fileName
         $backupFile = Join-Path $backupRoot $fileName
 
-        if (Test-Path -LiteralPath $backupFile -PathType Leaf) {
-            Copy-Item -LiteralPath $backupFile -Destination $targetFile -Force
+        try {
+            if (Test-Path -LiteralPath $backupFile -PathType Leaf) {
+                Copy-Item -LiteralPath $backupFile -Destination $targetFile -Force -ErrorAction Stop
+            }
+            elseif (Test-Path -LiteralPath $targetFile -PathType Leaf) {
+                Remove-Item -LiteralPath $targetFile -Force -ErrorAction Stop
+            }
         }
-        elseif (Test-Path -LiteralPath $targetFile -PathType Leaf) {
-            Remove-Item -LiteralPath $targetFile -Force
+        catch {
+            $rollbackErrors.Add("Could not restore $($fileName): $($_.Exception.Message)")
         }
     }
 
@@ -706,25 +754,45 @@ catch {
         $vscodeTarget = Join-Path $WorkspacePath ".vscode"
         $vscodeBackup = Join-Path $backupRoot "workspace\.vscode"
 
-        if (Test-Path -LiteralPath $vscodeBackup -PathType Container) {
-            if (Test-Path -LiteralPath $vscodeTarget -PathType Container) {
-                Remove-Item -LiteralPath $vscodeTarget -Recurse -Force
+        try {
+            if (Test-Path -LiteralPath $vscodeBackup -PathType Container) {
+                if (Test-Path -LiteralPath $vscodeTarget) {
+                    Remove-Item -LiteralPath $vscodeTarget -Recurse -Force -ErrorAction Stop
+                }
+                Copy-Item -LiteralPath $vscodeBackup -Destination $WorkspacePath -Recurse -Force -ErrorAction Stop
             }
-            Copy-Item -LiteralPath $vscodeBackup -Destination $WorkspacePath -Recurse -Force
+            elseif (Test-Path -LiteralPath $vscodeTarget) {
+                Remove-Item -LiteralPath $vscodeTarget -Recurse -Force -ErrorAction Stop
+            }
         }
-        elseif (Test-Path -LiteralPath $vscodeTarget -PathType Container) {
-            Remove-Item -LiteralPath $vscodeTarget -Recurse -Force
+        catch {
+            $rollbackErrors.Add("Could not restore the workspace .vscode directory: $($_.Exception.Message)")
         }
 
         $buildScriptTarget = Join-Path $WorkspacePath "build-msvc.bat"
         $buildScriptBackup = Join-Path $backupRoot "workspace\build-msvc.bat"
 
-        if (Test-Path -LiteralPath $buildScriptBackup -PathType Leaf) {
-            Copy-Item -LiteralPath $buildScriptBackup -Destination $buildScriptTarget -Force
+        try {
+            if (Test-Path -LiteralPath $buildScriptBackup -PathType Leaf) {
+                Copy-Item -LiteralPath $buildScriptBackup -Destination $buildScriptTarget -Force -ErrorAction Stop
+            }
+            elseif (Test-Path -LiteralPath $buildScriptTarget -PathType Leaf) {
+                Remove-Item -LiteralPath $buildScriptTarget -Force -ErrorAction Stop
+            }
         }
-        elseif (Test-Path -LiteralPath $buildScriptTarget -PathType Leaf) {
-            Remove-Item -LiteralPath $buildScriptTarget -Force
+        catch {
+            $rollbackErrors.Add("Could not restore build-msvc.bat: $($_.Exception.Message)")
         }
+    }
+
+    if ($rollbackErrors.Count -gt 0) {
+        $rollbackDetails = $rollbackErrors -join [Environment]::NewLine
+        Write-Warning "The rollback encountered errors:"
+        foreach ($rollbackError in $rollbackErrors) {
+            Write-Warning $rollbackError
+        }
+
+        throw "Configuration failed: $($originalError.Exception.Message) Rollback was incomplete: $rollbackDetails"
     }
 
     Write-Warning "The previous VS Code settings and workspace configuration were restored."
