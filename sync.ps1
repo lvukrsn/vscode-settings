@@ -888,7 +888,8 @@ if ($InstallExtensions) {
                 $registeredCppTools = $registryEntries |
                     Where-Object {
                         $_.identifier.id -ieq "ms-vscode.cpptools" -and
-                        [string]$_.version -eq $extensionVersion
+                        [string]$_.version -eq $extensionVersion -and
+                        [string]$_.metadata.targetPlatform -eq $expectedTargetPlatform
                     } |
                     Select-Object -First 1
 
