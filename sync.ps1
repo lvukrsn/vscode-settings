@@ -610,6 +610,10 @@ if ($InstallExtensions) {
         $extensionName = $null
         $extensionVersion = $null
 
+        $extensionDownloadUrl = $null
+        $extensionDownloadSha256 = $null
+        $expectedTargetPlatform = $null
+
         if ($OfflineRoot) {
             $offlineRecord = $offlineExtensionMap[$extensionId.ToLowerInvariant()]
             if (-not $offlineRecord) {
@@ -669,6 +673,9 @@ if ($InstallExtensions) {
             $extensionPublisher = "ms-vscode"
             $extensionName = "cpptools"
             $extensionVersion = "1.35.6"
+            $expectedTargetPlatform = "win32-x64"
+            $extensionDownloadUrl = "https://github.com/microsoft/vscode-cpptools/releases/download/v1.35.6/cpptools-windows-x64.vsix"
+            $extensionDownloadSha256 = "5821e3d884792f02ba0da1ffb198770d241e82a441ccf364a043b6fbad8c80eb"
         }
 
         $extensionKey = $extensionId.ToLowerInvariant()
@@ -676,11 +683,51 @@ if ($InstallExtensions) {
 
         if ($extensionVersion) {
             if ($currentExtensionVersion -eq $extensionVersion) {
-                Write-Host "Pinned extension already installed: $extensionId@$extensionVersion"
-                continue
+                $extensionIsCurrent = $true
+
+                if ($extensionId -eq "ms-vscode.cpptools") {
+                    $installedExtensionsRoot = Join-Path $HOME ".vscode\extensions"
+                    $expectedCppToolsDirectory = Join-Path $installedExtensionsRoot "ms-vscode.cpptools-$extensionVersion-$expectedTargetPlatform"
+                    $expectedCppToolsPackage = Join-Path $expectedCppToolsDirectory "package.json"
+                    $expectedCppToolsManifest = Join-Path $expectedCppToolsDirectory ".vsixmanifest"
+
+                    $extensionIsCurrent = (
+                        (Test-Path -LiteralPath $expectedCppToolsPackage -PathType Leaf) -and
+                        (Test-Path -LiteralPath $expectedCppToolsManifest -PathType Leaf)
+                    )
+
+                    if ($extensionIsCurrent) {
+                        $installedCppToolsPackage = Get-Content -LiteralPath $expectedCppToolsPackage -Raw | ConvertFrom-Json
+                        $extensionIsCurrent = (
+                            $installedCppToolsPackage.publisher -eq "ms-vscode" -and
+                            $installedCppToolsPackage.name -eq "cpptools" -and
+                            $installedCppToolsPackage.version -eq $extensionVersion
+                        )
+                    }
+                }
+
+                if ($extensionIsCurrent) {
+                    Write-Host "Pinned extension already installed: $extensionId@$extensionVersion"
+                    continue
+                }
+
+                Write-Host "Installed C/C++ package is not the expected $expectedTargetPlatform build; repairing it."
             }
 
             Write-Host "Installing or correcting pinned extension: $extensionId@$extensionVersion"
+
+            if ($extensionId -eq "ms-vscode.cpptools") {
+                # Remove stale/universal or wrong-architecture copies before installing the verified platform VSIX.
+                Write-Host "Removing cached Microsoft C/C++ extension copies..."
+                & $codeCommandPath --uninstall-extension $extensionId 2>$null
+                $extensionUninstallExitCode = $LASTEXITCODE
+                $installedExtensionsRoot = Join-Path $HOME ".vscode\extensions"
+
+                if (Test-Path -LiteralPath $installedExtensionsRoot -PathType Container) {
+                    Get-ChildItem -LiteralPath $installedExtensionsRoot -Directory -Filter "ms-vscode.cpptools-*" |
+                        Remove-Item -Recurse -Force
+                }
+            }
         }
         else {
             if ($installedExtensionVersions.ContainsKey($extensionKey)) {
@@ -699,7 +746,10 @@ if ($InstallExtensions) {
             continue
         }
 
-        $extensionUrl = "https://marketplace.visualstudio.com/_apis/public/gallery/publishers/$extensionPublisher/vsextensions/$extensionName/$extensionVersion/vspackage"
+        $extensionUrl = $extensionDownloadUrl
+        if ([string]::IsNullOrWhiteSpace($extensionUrl)) {
+            $extensionUrl = "https://marketplace.visualstudio.com/_apis/public/gallery/publishers/$extensionPublisher/vsextensions/$extensionName/$extensionVersion/vspackage"
+        }
         if (-not $curlExePath) {
             throw "curl.exe was not found; cannot download the pinned VS Code extension $extensionId."
         }
@@ -720,6 +770,14 @@ if ($InstallExtensions) {
             if ($curlResult.ExitCode -ne 0) {
                 $curlError = ([string]$curlResult.StandardError).Trim()
                 throw "Download failed for $extensionId (curl exit code $($curlResult.ExitCode)). $curlError"
+            }
+
+            if (-not [string]::IsNullOrWhiteSpace($extensionDownloadSha256)) {
+                $downloadSha256 = (Get-FileHash -LiteralPath $downloadPath -Algorithm SHA256).Hash
+                if (-not [string]::Equals($downloadSha256, $extensionDownloadSha256, [StringComparison]::OrdinalIgnoreCase)) {
+                    throw "Downloaded VSIX SHA-256 mismatch for $extensionId. Expected $extensionDownloadSha256, received $downloadSha256."
+                }
+                Write-Host "Verified official $expectedTargetPlatform VSIX SHA-256."
             }
 
             $stream = [System.IO.File]::OpenRead($downloadPath)
@@ -792,6 +850,15 @@ if ($InstallExtensions) {
 
             $installedExtensionVersions[$extensionKey] = $extensionVersion
             Write-Host "Installed $extensionId@$extensionVersion"
+
+            if ($extensionId -eq "ms-vscode.cpptools") {
+                $installedCppToolsRoot = Join-Path $HOME ".vscode\extensions"
+                $installedCppToolsTarget = Join-Path $installedCppToolsRoot "ms-vscode.cpptools-$extensionVersion-$expectedTargetPlatform"
+                if (-not (Test-Path -LiteralPath (Join-Path $installedCppToolsTarget ".vsixmanifest") -PathType Leaf)) {
+                    throw "VS Code did not install the expected $expectedTargetPlatform C/C++ extension package. Check for an alternate VS Code extensions directory."
+                }
+                Write-Host "Verified installed Microsoft C/C++ target platform: $expectedTargetPlatform"
+            }
         }
         finally {
             if (Test-Path -LiteralPath $temporaryRoot) {
