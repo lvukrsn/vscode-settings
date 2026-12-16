@@ -71,6 +71,14 @@ foreach ($directory in @($vsCodeDir, $gitDir, $clangdDir, $extensionsDir, $layou
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
 }
 
+$driveRoot = [System.IO.Path]::GetPathRoot($outputFull)
+$driveInfo = New-Object System.IO.DriveInfo($driveRoot)
+$freeSpaceGB = [math]::Round($driveInfo.AvailableFreeSpace / 1GB, 1)
+if ($freeSpaceGB -lt 20) {
+    throw "At least 20 GB of free space is recommended for the offline kit build. $driveRoot has $freeSpaceGB GB available. Choose a drive with more space."
+}
+Write-Host "Available disk space: $freeSpaceGB GB" -ForegroundColor Green
+
 if ($layoutDir.Length -ge 80) {
     throw "Visual Studio layout path must be shorter than 80 characters. Choose a shorter OutputPath: $layoutDir"
 }
@@ -367,6 +375,15 @@ Write-Host "Location: $outputFull"
 Write-Host "Extensions: $($extensionManifest.Count)"
 Write-Host "Payload files: $($fileManifest.Count)"
 Write-Host "Manifest: $manifestPath"
+
+Write-Host ""
+Write-Host "Running the consolidated OfflineKit validation..." -ForegroundColor Cyan
+$testScript = Join-Path $outputFull "Test-OfflineKit.ps1"
+& $testScript -KitPath $outputFull
+if ($LASTEXITCODE -ne 0) {
+    throw "The consolidated OfflineKit validation failed."
+}
+
 Write-Host "Copy the entire folder to an external drive. Run install.bat on the clean Windows computer."
 $script:kitBuildSucceeded = $true
 }
