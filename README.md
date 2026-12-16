@@ -26,8 +26,7 @@ The repository never stores project source code, build output, caches, downloade
 
 ## Requirements
 
-- Windows 10/11 x64.
-- Windows 10/11 x64.
+- Windows 11 x64 or newer. Visual Studio 2026 Build Tools on the host computer currently requires a supported Windows 11 installation.
 - For online setup, internet access and Windows Package Manager (`winget`) may be needed for missing applications and package downloads.
 - For offline setup, prepare the complete OfflineKit in advance and keep the layout folder at the same path on the target computer for future Visual Studio component maintenance.
 - The Build Tools layout includes MSVC x64/x86, the Windows 11 SDK 10.0.26100, CMake, Ninja, and `VsDevCmd.bat`. The full Visual Studio IDE is not required.
@@ -100,7 +99,7 @@ If `polytech_lab` is located at `$HOME\source\repos\polytech_lab` or beside `vsc
 
 ### Install missing C++ components
 
-If setup reports missing components, open **Visual Studio Installer → Modify → Build Tools** and select the C++ build tools workload, MSVC x64/x86 build tools, a Windows 10/11 SDK, and **C++ CMake tools for Windows**. Run `setup.ps1` again after installation.
+If setup reports missing components, open **Visual Studio Installer → Modify → Build Tools** and select the C++ build tools workload, MSVC x64/x86 build tools, the Windows 11 SDK, and **C++ CMake tools for Windows**. Run `setup.ps1` again after installation.
 
 ## C++ language tooling
 
