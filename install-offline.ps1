@@ -91,17 +91,22 @@ function Get-CompleteBuildToolsPath {
         (Join-Path $programFilesX86 "Microsoft Visual Studio\Installer\vswhere.exe"),
         (Join-Path $programFiles "Microsoft Visual Studio\Installer\vswhere.exe")
     ) | Select-Object -Unique
+
     $vswhere = $vswhereCandidates |
         Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } |
         Select-Object -First 1
-    if (-not $vswhere) { return $null }
+    if (-not $vswhere) {
+        return $null
+    }
 
-    $output = @(& $vswhere -all -products "*" -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json 2>$null)
+    $vswhereOutput = @(& $vswhere -all -products "*" -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json 2>$null)
     $vswhereExitCode = $LASTEXITCODE
-    if ($vswhereExitCode -ne 0 -or -not $output) { return $null }
+    if ($vswhereExitCode -ne 0 -or $vswhereOutput.Count -eq 0) {
+        return $null
+    }
 
     try {
-        $instances = @(($output -join [Environment]::NewLine) | ConvertFrom-Json)
+        $instances = @(($vswhereOutput -join [Environment]::NewLine) | ConvertFrom-Json)
         $instances = @($instances | Sort-Object {
             try { [version]$_.installationVersion } catch { [version]"0.0" }
         } -Descending)
@@ -111,11 +116,19 @@ function Get-CompleteBuildToolsPath {
     }
 
     foreach ($instance in $instances) {
-        try { $instanceVersion = [version]$instance.installationVersion } catch { continue }
-        if ($instanceVersion.Major -lt 17) { continue }
+        try {
+            $instanceVersion = [version]$instance.installationVersion
+        }
+        catch {
+            continue
+        }
+        if ($instanceVersion.Major -lt 17) {
+            continue
+        }
 
         $root = [string]$instance.installationPath
-        if ([string]::IsNullOrWhiteSpace($root) -or -not (Test-Path -LiteralPath $root -PathType Container)) {
+        if ([string]::IsNullOrWhiteSpace($root) -or
+            -not (Test-Path -LiteralPath $root -PathType Container)) {
             continue
         }
 
@@ -123,6 +136,7 @@ function Get-CompleteBuildToolsPath {
         $cmake = Join-Path $root "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
         $ninja = Join-Path $root "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
         $msvcRoot = Join-Path $root "VC\Tools\MSVC"
+
         if (-not (Test-Path -LiteralPath $vsDevCmd -PathType Leaf) -or
             -not (Test-Path -LiteralPath $cmake -PathType Leaf) -or
             -not (Test-Path -LiteralPath $ninja -PathType Leaf) -or
@@ -140,14 +154,23 @@ function Get-CompleteBuildToolsPath {
             } |
             Sort-Object { [version]$_.Name } -Descending |
             Select-Object -First 1
-        if (-not $toolset) { continue }
+
+        if (-not $toolset) {
+            continue
+        }
 
         $sdkRoot = Join-Path $programFilesX86 "Windows Kits\10"
         $sdkIncludeRoot = Join-Path $sdkRoot "Include"
-        if (-not (Test-Path -LiteralPath $sdkIncludeRoot -PathType Container)) { continue }
+        if (-not (Test-Path -LiteralPath $sdkIncludeRoot -PathType Container)) {
+            continue
+        }
+
         $sdkCandidates = Get-ChildItem -LiteralPath $sdkIncludeRoot -Directory -ErrorAction SilentlyContinue |
             Where-Object {
-                $_.Name -match '^\d+\.\d+\.\d+\.\d+
+                $_.Name -match '^\d+\.\d+\.\d+\.\d+$' -and
+                ([version]$_.Name -ge [version]"10.0.19041.0")
+            } |
+            Sort-Object { [version]$_.Name } -Descending
 
         foreach ($sdk in $sdkCandidates) {
             $sdkLib = Join-Path $sdkRoot "Lib\$($sdk.Name)"
@@ -158,19 +181,24 @@ function Get-CompleteBuildToolsPath {
                 (Join-Path $sdkLib "ucrt\x64"),
                 (Join-Path $sdkLib "um\x64")
             )
-            $complete = $true
-            foreach ($path in $requiredSdkPaths) {
-                if (-not (Test-Path -LiteralPath $path -PathType Container)) {
-                    $complete = $false
+
+            $sdkIsComplete = $true
+            foreach ($requiredPath in $requiredSdkPaths) {
+                if (-not (Test-Path -LiteralPath $requiredPath -PathType Container)) {
+                    $sdkIsComplete = $false
                     break
                 }
             }
-            if ($complete) { return $root }
+
+            if ($sdkIsComplete) {
+                return $root
+            }
         }
     }
 
     return $null
 }
+
 function Assert-ValidSignature {
     param([Parameter(Mandatory = $true)][string]$Path)
     $signature = Get-AuthenticodeSignature -LiteralPath $Path
