@@ -819,6 +819,18 @@ function Get-LocalRepository {
             throw "Could not fetch the latest public configuration branch '$repositoryBranch' (git exit code $($fetchResult.ExitCode))."
         }
 
+        $revisionCounts = Invoke-MosPolytechProcess -ExecutablePath $script:gitExePath -Arguments @(
+            "-C", $localRepository, "rev-list", "--left-right", "--count",
+            ("HEAD...origin/" + $repositoryBranch)
+        )
+        if ($revisionCounts.ExitCode -ne 0) {
+            throw "Could not compare the installer cache with origin/$repositoryBranch."
+        }
+        $countParts = ([string]$revisionCounts.StandardOutput).Trim() -split "\\s+"
+        if ($countParts.Count -ne 2 -or [int]$countParts[0] -gt 0) {
+            throw "The isolated installer cache contains local-only commits. They were preserved. Move '$localRepository' aside to let the installer create a fresh cache, then rerun."
+        }
+
         # Only fast-forward a clean installer cache. Never discard local commits or files.
         $mergeResult = Invoke-MosPolytechProcess -ExecutablePath $script:gitExePath -Arguments @(
             "-C", $localRepository, "merge", "--ff-only", ("origin/" + $repositoryBranch)
