@@ -749,10 +749,10 @@ if ($InstallExtensions) {
                         $extensionIsCurrent = ($markerContent -eq $expectedMarkerContent)
                     }
                     else {
-                        # VS Code CLI already reports this exact pinned version as installed.
-                        # Adopt this existing installation and record provenance after the
-                        # final CLI verification instead of attempting a disruptive reinstall.
-                        $extensionIsCurrent = $true
+                        # The CLI version alone does not prove that the installed VSIX targets
+                        # win32-x64. Repair once from the hash-verified Windows x64 package;
+                        # the repair backup below makes this safe and the marker prevents repeats.
+                        $extensionIsCurrent = $false
                     }
                 }
 
