@@ -301,7 +301,7 @@ else {
             continue
         }
 
-        if ($isWindows10Host -and $instanceVersion.Major -ne 17) {
+        if ($instanceVersion.Major -lt 17 -or ($isWindows10Host -and $instanceVersion.Major -ne 17)) {
             continue
         }
 
