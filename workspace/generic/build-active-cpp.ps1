@@ -76,7 +76,7 @@ foreach ($instance in ($instances | Sort-Object {
         continue
     }
 
-    if ($isWindows10 -and $instanceVersion.Major -ne 17) {
+    if ($instanceVersion.Major -lt 17 -or ($isWindows10 -and $instanceVersion.Major -ne 17)) {
         continue
     }
 
