@@ -805,7 +805,7 @@ if ($InstallExtensions) {
                 $installedExtensionVersions[$extensionKey] = "installed"
             }
             else {
-                Write-Warning "Marketplace installation failed for $extensionId (exit code $LASTEXITCODE). Re-run .\setup.ps1 when the connection is available."
+                throw "Required VS Code extension installation failed for $extensionId (exit code $LASTEXITCODE). No active settings were changed. Check internet access and rerun .\setup.ps1."
             }
             continue
         }
@@ -957,6 +957,17 @@ if ($InstallExtensions) {
         }.GetEnumerator()) {
             if ($verifiedMap[$requiredExtension.Key] -ne $requiredExtension.Value) {
                 throw "Required extension verification failed: $($requiredExtension.Key)@$($requiredExtension.Value). Active VS Code settings have not been changed."
+            }
+        }
+
+        # Every extension declared in extensions.txt is required. Do not report a
+        # complete environment when a CMake or support extension silently failed.
+        $requiredExtensionIds = @(Get-Content -LiteralPath $extensionsFile |
+            ForEach-Object { $_.Trim() } |
+            Where-Object { $_ -and -not $_.StartsWith("#") })
+        foreach ($requiredExtensionId in $requiredExtensionIds) {
+            if (-not $verifiedMap.ContainsKey($requiredExtensionId.ToLowerInvariant())) {
+                throw "Required extension is missing after installation: $requiredExtensionId. Active VS Code settings have not been changed."
             }
         }
     }
