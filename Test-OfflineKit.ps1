@@ -21,7 +21,7 @@ function Fail([string]$Message) {
 
 try {
     Write-Host '=== MosPolytech OfflineKit consolidated verification ===' -ForegroundColor Cyan
-    $required = @('setup.ps1','sync.ps1','Prepare-OfflineKit.ps1','Test-OfflineKit.ps1','install-offline.ps1','install.bat','extensions.txt','README.md','user/settings.json','user/keybindings.json','workspace/settings.json','workspace/c_cpp_properties.json','workspace/build-msvc.bat','workspace/build-msvc.ps1')
+    $required = @('install-all.ps1','setup.ps1','sync.ps1','Prepare-OfflineKit.ps1','Test-OfflineKit.ps1','Test-Repository.ps1','install-offline.ps1','install.bat','extensions.txt','README.md','user/settings.json','user/keybindings.json','workspace/settings.json','workspace/c_cpp_properties.json','workspace/build-msvc.bat','workspace/build-msvc.ps1','workspace/generic/settings.json','workspace/generic/tasks.json','workspace/generic/launch.json','workspace/generic/build-active-cpp.ps1','.github/workflows/validation.yml')
     foreach ($relative in $required) {
         if (Test-Path -LiteralPath (Join-Path $repoRoot $relative)) { Pass ('Repository file: ' + $relative) }
         else { Fail ('Repository file missing: ' + $relative) }
