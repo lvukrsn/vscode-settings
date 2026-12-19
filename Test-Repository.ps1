@@ -109,6 +109,7 @@ $offlinePath = Join-Path $repoRoot "install-offline.ps1"
 $offline = Get-Content -LiteralPath $offlinePath -Raw
 $setup = Get-Content -LiteralPath (Join-Path $repoRoot "setup.ps1") -Raw
 $sync = Get-Content -LiteralPath (Join-Path $repoRoot "sync.ps1") -Raw
+$genericBuild = Get-Content -LiteralPath (Join-Path $repoRoot "workspace\generic\build-active-cpp.ps1") -Raw
 $batch = Get-Content -LiteralPath (Join-Path $repoRoot "install.bat") -Raw
 $extensions = @(Get-Content -LiteralPath (Join-Path $repoRoot "extensions.txt") |
     ForEach-Object { $_.Trim() } |
@@ -128,6 +129,8 @@ else { Pass "Offline installer does not hardcode a project folder" }
 Assert-Contains -Text $batch -Value '%*' -Description "Batch entry point forwards all parameters"
 Assert-Contains -Text $sync -Value 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64' -Description "Workspace preflight validates the MSVC C++ component"
 Assert-Contains -Text $setup -Value '$detectedWindowsVersion.Build -lt 19045' -Description "Setup enforces the same Windows 10 baseline"
+Assert-Contains -Text $genericBuild -Value '$variablesToReset = @(' -Description "Generic builds clear inherited Visual Studio environment variables"
+Assert-Contains -Text $genericBuild -Value 'set "VSCMD_VER="' -Description "Generic builds initialize a fresh MSVC command environment"
 
 if ($extensions -contains "llvm-vs-code-extensions.vscode-clangd" -and
     $extensions -contains "ms-vscode.cpptools") {
