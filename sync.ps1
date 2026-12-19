@@ -19,6 +19,40 @@ $extensionsFile = Join-Path $repoRoot "extensions.txt"
 $offlineManifestData = $null
 $offlineExtensionMap = @{}
 $offlineClangdArchivePath = $null
+$script:cppToolsRepairBackupDirectory = $null
+
+function Restore-CppToolsRepairBackup {
+    if ([string]::IsNullOrWhiteSpace($script:cppToolsRepairBackupDirectory) -or
+        -not (Test-Path -LiteralPath $script:cppToolsRepairBackupDirectory -PathType Container)) {
+        return
+    }
+
+    $extensionsRoot = Join-Path $HOME ".vscode\extensions"
+    $registryBackup = Join-Path $script:cppToolsRepairBackupDirectory "extensions.json"
+    $foldersBackup = Join-Path $script:cppToolsRepairBackupDirectory "extension-folders"
+
+    try {
+        New-Item -ItemType Directory -Path $extensionsRoot -Force | Out-Null
+
+        if (Test-Path -LiteralPath $registryBackup -PathType Leaf) {
+            Copy-Item -LiteralPath $registryBackup -Destination (Join-Path $extensionsRoot "extensions.json") -Force
+        }
+
+        if (Test-Path -LiteralPath $foldersBackup -PathType Container) {
+            Get-ChildItem -LiteralPath $extensionsRoot -Directory -Filter "ms-vscode.cpptools-*" |
+                Remove-Item -Recurse -Force
+
+            foreach ($folder in Get-ChildItem -LiteralPath $foldersBackup -Directory) {
+                Copy-Item -LiteralPath $folder.FullName -Destination $extensionsRoot -Recurse -Force
+            }
+        }
+
+        Write-Warning "The previous Microsoft C/C++ extension files and registry were restored from $script:cppToolsRepairBackupDirectory"
+    }
+    catch {
+        throw "Could not restore the previous Microsoft C/C++ extension. The recovery backup is preserved at '$script:cppToolsRepairBackupDirectory'. $($_.Exception.Message)"
+    }
+}
 
 function Get-CurlExecutablePath {
     # Prefer the exact path resolved by the top-level installer.
@@ -579,6 +613,7 @@ Write-Host "Detected Windows SDK: $sdkVersion"
 
 
 # Install and verify required extensions before changing any active VS Code settings.
+try {
 if ($InstallExtensions) {
     # Find VS Code's CLI even when its bin directory is not on PATH.
     $codeCommandPath = $null
@@ -739,6 +774,26 @@ if ($InstallExtensions) {
                 # stderr and can become terminating under PowerShell 5.1 with Stop preference.
                 $installedExtensionsRoot = Join-Path $HOME ".vscode\extensions"
                 $installedExtensionsRegistry = Join-Path $installedExtensionsRoot "extensions.json"
+
+                # Back up both the extension files and registry before repairing them.
+                # This backup is removed only after the entire configuration succeeds.
+                $repairBackupRoot = Join-Path $env:LOCALAPPDATA "MosPolytech\ExtensionRegistryBackups"
+                New-Item -ItemType Directory -Path $repairBackupRoot -Force | Out-Null
+                $script:cppToolsRepairBackupDirectory = Join-Path $repairBackupRoot (
+                    "cpp-tools-repair-{0}-{1}" -f (Get-Date -Format "yyyyMMdd-HHmmss-fff"), [guid]::NewGuid().ToString("N")
+                )
+                New-Item -ItemType Directory -Path $script:cppToolsRepairBackupDirectory -Force | Out-Null
+                $foldersBackup = Join-Path $script:cppToolsRepairBackupDirectory "extension-folders"
+                New-Item -ItemType Directory -Path $foldersBackup -Force | Out-Null
+
+                if (Test-Path -LiteralPath $installedExtensionsRegistry -PathType Leaf) {
+                    Copy-Item -LiteralPath $installedExtensionsRegistry -Destination (Join-Path $script:cppToolsRepairBackupDirectory "extensions.json") -Force
+                }
+                if (Test-Path -LiteralPath $installedExtensionsRoot -PathType Container) {
+                    foreach ($existingCppToolsFolder in Get-ChildItem -LiteralPath $installedExtensionsRoot -Directory -Filter "ms-vscode.cpptools-*") {
+                        Copy-Item -LiteralPath $existingCppToolsFolder.FullName -Destination $foldersBackup -Recurse -Force
+                    }
+                }
 
                 # VS Code tracks installed extensions in extensions.json. Remove the stale
                 # C/C++ registration before deleting its folder; otherwise a local VSIX
@@ -911,6 +966,10 @@ if ($InstallExtensions) {
 
             & $codeCommandPath --install-extension $vsixPath --force
             if ($LASTEXITCODE -ne 0) {
+                if ($extensionId -eq "ms-vscode.cpptools") {
+                    Restore-CppToolsRepairBackup
+                    throw "VS Code failed to install $extensionId from the verified local VSIX (exit code $LASTEXITCODE). The previous extension was restored."
+                }
                 throw "VS Code failed to install $extensionId from the verified local VSIX (exit code $LASTEXITCODE)."
             }
 
@@ -983,6 +1042,18 @@ if ($InstallExtensions) {
     }
 
     Write-Host "Required clangd and Microsoft C/C++ extensions verified before configuration changes." -ForegroundColor Green
+}
+
+}
+catch {
+    $extensionError = $_
+    try {
+        Restore-CppToolsRepairBackup
+    }
+    catch {
+        throw ("Extension installation failed: {0} Recovery also failed: {1}" -f $extensionError.Exception.Message, $_.Exception.Message)
+    }
+    throw $extensionError
 }
 
 $commonSettings = Get-Content -LiteralPath (Join-Path $userSource "settings.json") -Raw | ConvertFrom-Json
@@ -1348,4 +1419,10 @@ catch {
     Write-Warning "The previous VS Code settings and workspace configuration were restored."
     Write-Warning "CMake build directories and compilation databases are intentionally preserved for diagnosis; they are not rolled back."
     throw $originalError
+}
+
+if (-not [string]::IsNullOrWhiteSpace($script:cppToolsRepairBackupDirectory) -and
+    (Test-Path -LiteralPath $script:cppToolsRepairBackupDirectory -PathType Container)) {
+    Remove-Item -LiteralPath $script:cppToolsRepairBackupDirectory -Recurse -Force
+    Write-Host "Removed temporary Microsoft C/C++ repair backup after successful configuration."
 }
