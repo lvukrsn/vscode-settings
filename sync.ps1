@@ -1,6 +1,8 @@
 param(
     [string]$WorkspacePath,
-    [switch]$InstallExtensions
+    [switch]$InstallExtensions,
+    [switch]$PreflightOnly,
+    [string]$OfflineRoot
 )
 
 $ErrorActionPreference = "Stop"
@@ -10,7 +12,213 @@ $userSource = Join-Path $repoRoot "user"
 $workspaceSource = Join-Path $repoRoot "workspace"
 $buildScriptSource = Join-Path $workspaceSource "build-msvc.bat"
 $buildPowerShellSource = Join-Path $workspaceSource "build-msvc.ps1"
+$genericWorkspaceSource = Join-Path $workspaceSource "generic"
+$genericBuildSource = Join-Path $genericWorkspaceSource "build-active-cpp.ps1"
+$workspaceMode = "None"
 $extensionsFile = Join-Path $repoRoot "extensions.txt"
+$offlineManifestData = $null
+$offlineExtensionMap = @{}
+$offlineClangdArchivePath = $null
+$script:cppToolsRepairBackupDirectory = $null
+
+function Restore-CppToolsRepairBackup {
+    if ([string]::IsNullOrWhiteSpace($script:cppToolsRepairBackupDirectory) -or
+        -not (Test-Path -LiteralPath $script:cppToolsRepairBackupDirectory -PathType Container)) {
+        return
+    }
+
+    $extensionsRoot = Join-Path $HOME ".vscode\extensions"
+    $registryBackup = Join-Path $script:cppToolsRepairBackupDirectory "extensions.json"
+    $foldersBackup = Join-Path $script:cppToolsRepairBackupDirectory "extension-folders"
+
+    try {
+        New-Item -ItemType Directory -Path $extensionsRoot -Force | Out-Null
+
+        if (Test-Path -LiteralPath $registryBackup -PathType Leaf) {
+            Copy-Item -LiteralPath $registryBackup -Destination (Join-Path $extensionsRoot "extensions.json") -Force
+        }
+
+        if (Test-Path -LiteralPath $foldersBackup -PathType Container) {
+            Get-ChildItem -LiteralPath $extensionsRoot -Directory -Filter "ms-vscode.cpptools-*" |
+                Remove-Item -Recurse -Force
+
+            foreach ($folder in Get-ChildItem -LiteralPath $foldersBackup -Directory) {
+                Copy-Item -LiteralPath $folder.FullName -Destination $extensionsRoot -Recurse -Force
+            }
+        }
+
+        Write-Warning "The previous Microsoft C/C++ extension files and registry were restored from $script:cppToolsRepairBackupDirectory"
+    }
+    catch {
+        throw "Could not restore the previous Microsoft C/C++ extension. The recovery backup is preserved at '$script:cppToolsRepairBackupDirectory'. $($_.Exception.Message)"
+    }
+}
+
+function Get-CurlExecutablePath {
+    # Prefer the exact path resolved by the top-level installer.
+    if (-not [string]::IsNullOrWhiteSpace($env:MOSPOLYTECH_CURL_PATH) -and
+        (Test-Path -LiteralPath $env:MOSPOLYTECH_CURL_PATH -PathType Leaf)) {
+        return (Resolve-Path -LiteralPath $env:MOSPOLYTECH_CURL_PATH).Path
+    }
+
+    $command = Get-Command "curl.exe" -ErrorAction SilentlyContinue
+    if ($command -and $command.Source -and (Test-Path -LiteralPath $command.Source -PathType Leaf)) {
+        return (Resolve-Path -LiteralPath $command.Source).Path
+    }
+
+    $gitRoots = [System.Collections.Generic.List[string]]::new()
+    $gitCommand = Get-Command "git.exe" -ErrorAction SilentlyContinue
+    if ($gitCommand -and $gitCommand.Source) {
+        $gitCommandDirectory = Split-Path -Parent $gitCommand.Source
+        $gitRoot = Split-Path -Parent $gitCommandDirectory
+        if ((Split-Path -Leaf $gitRoot) -ieq "usr") {
+            $gitRoot = Split-Path -Parent $gitRoot
+        }
+        if (-not [string]::IsNullOrWhiteSpace($gitRoot)) {
+            $gitRoots.Add($gitRoot)
+        }
+    }
+
+    $programFiles = [Environment]::GetFolderPath("ProgramFiles")
+    $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+    foreach ($knownRoot in @(
+        (Join-Path $programFiles "Git"),
+        (Join-Path $programFilesX86 "Git"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Git")
+    )) {
+        if ($knownRoot -and (Test-Path -LiteralPath $knownRoot -PathType Container)) {
+            $gitRoots.Add($knownRoot)
+        }
+    }
+
+    foreach ($gitRoot in ($gitRoots | Select-Object -Unique)) {
+        foreach ($relativePath in @(
+            "ucrt64\bin\curl.exe",
+            "mingw64\bin\curl.exe",
+            "usr\bin\curl.exe",
+            "bin\curl.exe"
+        )) {
+            $candidate = Join-Path $gitRoot $relativePath
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                return (Resolve-Path -LiteralPath $candidate).Path
+            }
+        }
+    }
+
+    return $null
+}
+
+
+function ConvertTo-MosPolytechProcessArgument {
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Argument)
+
+    # Quote an argument using the Windows command-line escaping rules.
+    $builder = New-Object System.Text.StringBuilder
+    $backslash = [string][char]92
+    $backslashCount = 0
+
+    [void]$builder.Append('"')
+    foreach ($character in $Argument.ToCharArray()) {
+        if ([int]$character -eq 92) {
+            $backslashCount++
+            continue
+        }
+
+        if ([int]$character -eq 34) {
+            if ($backslashCount -gt 0) {
+                [void]$builder.Append($backslash * (2 * $backslashCount + 1))
+            }
+            else {
+                [void]$builder.Append($backslash)
+            }
+            [void]$builder.Append('"')
+            $backslashCount = 0
+            continue
+        }
+
+        if ($backslashCount -gt 0) {
+            [void]$builder.Append($backslash * $backslashCount)
+            $backslashCount = 0
+        }
+        [void]$builder.Append($character)
+    }
+
+    if ($backslashCount -gt 0) {
+        [void]$builder.Append($backslash * (2 * $backslashCount))
+    }
+    [void]$builder.Append('"')
+    return $builder.ToString()
+}
+
+function Invoke-MosPolytechProcess {
+    param(
+        [Parameter(Mandatory = $true)][string]$ExecutablePath,
+        [Parameter(Mandatory = $true)][string[]]$Arguments
+    )
+
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $ExecutablePath
+    $startInfo.Arguments = (($Arguments | ForEach-Object {
+        ConvertTo-MosPolytechProcessArgument -Argument ([string]$_)
+    }) -join " ")
+    $startInfo.UseShellExecute = $false
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.CreateNoWindow = $true
+
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+
+    try {
+        if (-not $process.Start()) {
+            throw "Could not start executable: $ExecutablePath"
+        }
+
+        # Read both redirected streams asynchronously to avoid pipe deadlocks.
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        $process.WaitForExit()
+
+        return [pscustomobject]@{
+            ExitCode = $process.ExitCode
+            StandardOutput = $stdoutTask.Result
+            StandardError = $stderrTask.Result
+        }
+    }
+    finally {
+        $process.Dispose()
+    }
+}
+
+$curlExePath = Get-CurlExecutablePath
+
+if (-not [string]::IsNullOrWhiteSpace($OfflineRoot)) {
+    $manifestPath = Join-Path $OfflineRoot "offline-manifest.json"
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        throw "OfflineRoot must point to a complete offline kit containing offline-manifest.json: $OfflineRoot"
+    }
+    $OfflineRoot = (Resolve-Path -LiteralPath $OfflineRoot).Path
+    $offlineManifestData = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    if ($offlineManifestData.schemaVersion -ne 1 -or $offlineManifestData.architecture -ne "x64") {
+        throw "Unsupported offline kit manifest or architecture."
+    }
+    if (-not $offlineManifestData.clangd -or -not $offlineManifestData.extensions) {
+        throw "Offline kit manifest is missing clangd or extension records."
+    }
+
+    $offlineClangdArchivePath = Join-Path $OfflineRoot ($offlineManifestData.clangd.file.Replace('/', '\'))
+    if (-not (Test-Path -LiteralPath $offlineClangdArchivePath -PathType Leaf)) {
+        throw "Offline clangd archive is missing: $offlineClangdArchivePath"
+    }
+
+    foreach ($extensionRecord in $offlineManifestData.extensions) {
+        $offlineExtensionMap[$extensionRecord.id.ToLowerInvariant()] = $extensionRecord
+        $extensionAssetPath = Join-Path $OfflineRoot ($extensionRecord.file.Replace('/', '\'))
+        if (-not (Test-Path -LiteralPath $extensionAssetPath -PathType Leaf)) {
+            throw "Offline VSIX is missing for $($extensionRecord.id): $extensionAssetPath"
+        }
+    }
+}
 
 foreach ($requiredFile in @(
     (Join-Path $userSource "settings.json"),
@@ -27,22 +235,40 @@ if ($WorkspacePath) {
         throw "Workspace folder does not exist: $WorkspacePath"
     }
 
-    if (-not (Test-Path -LiteralPath (Join-Path $WorkspacePath "CMakeLists.txt") -PathType Leaf)) {
-        throw "WorkspacePath must point to a project root containing CMakeLists.txt: $WorkspacePath"
-    }
+    $WorkspacePath = (Resolve-Path -LiteralPath $WorkspacePath).Path
 
-    foreach ($requiredFile in @($buildScriptSource, $buildPowerShellSource)) {
-        if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
-            throw "Shared workspace build script was not found: $requiredFile"
+    if (Test-Path -LiteralPath (Join-Path $WorkspacePath "CMakeLists.txt") -PathType Leaf) {
+        $workspaceMode = "CMake"
+
+        foreach ($requiredFile in @($buildScriptSource, $buildPowerShellSource)) {
+            if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
+                throw "Shared CMake workspace build script was not found: $requiredFile"
+            }
         }
     }
+    else {
+        $workspaceMode = "Generic"
 
-    $WorkspacePath = (Resolve-Path -LiteralPath $WorkspacePath).Path
+        foreach ($requiredFile in @(
+            (Join-Path $genericWorkspaceSource "settings.json"),
+            (Join-Path $genericWorkspaceSource "tasks.json"),
+            (Join-Path $genericWorkspaceSource "launch.json"),
+            $genericBuildSource
+        )) {
+            if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
+                throw "Generic C++ workspace template was not found: $requiredFile"
+            }
+        }
+
+        Write-Host "Workspace mode: Generic MSVC active-file build (no root CMakeLists.txt found)."
+    }
 }
 
 # Detect the required Visual Studio Build Tools C++ toolchain.
 # This script intentionally does not install Build Tools, MSVC, Windows SDK, CMake, or Ninja.
 $missingComponents = [System.Collections.Generic.List[string]]::new()
+$hostOsVersion = [Environment]::OSVersion.Version
+$isWindows10Host = ($hostOsVersion.Major -eq 10 -and $hostOsVersion.Build -lt 22000)
 $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
 if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
     $programFilesX86 = [Environment]::GetFolderPath("ProgramFiles")
@@ -59,16 +285,90 @@ $vswherePath = $vswhereCandidates | Where-Object {
 
 $buildToolsPath = $null
 if (-not $vswherePath) {
-    $missingComponents.Add("Visual Studio Build Tools Installer (vswhere.exe) was not found.")
-    $missingComponents.Add("Visual Studio Build Tools with the MSVC x64/x86 C++ build tools component.")
+    $missingComponents.Add("Visual Studio Installer (vswhere.exe) was not found.")
+    $missingComponents.Add("A Visual Studio C++ instance with the MSVC x64/x86 build tools component was not found.")
 }
 else {
-    $detectedPath = (& $vswherePath -latest -products Microsoft.VisualStudio.Product.BuildTools -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null | Select-Object -First 1)
-    if (-not [string]::IsNullOrWhiteSpace($detectedPath)) {
-        $buildToolsPath = $detectedPath.Trim()
+    # Search all Visual Studio editions (Community, Professional, Enterprise, and Build Tools).
+    # The required C++ component filter prevents selecting an instance without MSVC.
+    # Search all Visual Studio editions. Windows 10 uses the supported VS 2022 (17.x) toolchain.
+    $vswhereResult = Invoke-MosPolytechProcess -ExecutablePath $vswherePath -Arguments @(
+        "-all", "-products", "*",
+        "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+        "-format", "json"
+    )
+
+    if ($vswhereResult.ExitCode -eq 0 -and
+        -not [string]::IsNullOrWhiteSpace([string]$vswhereResult.StandardOutput)) {
+        try {
+            $detectedInstances = @(([string]$vswhereResult.StandardOutput) | ConvertFrom-Json)
+            $detectedInstances = @($detectedInstances | Sort-Object {
+                try { [version]$_.installationVersion } catch { [version]"0.0" }
+            } -Descending)
+        }
+        catch {
+            $detectedInstances = @()
+        }
     }
     else {
-        $missingComponents.Add("Visual Studio Build Tools with the MSVC x64/x86 C++ build tools component.")
+        $detectedInstances = @()
+    }
+
+    # On Windows 10, also inspect the known VS 2022 Build Tools path directly.
+    # This avoids making a valid installation depend on vswhere JSON stdout parsing.
+    if ($isWindows10Host) {
+        $knownVs2022Root = Join-Path $programFilesX86 "Microsoft Visual Studio\2022\BuildTools"
+        if (Test-Path -LiteralPath $knownVs2022Root -PathType Container) {
+            $knownVs2022Instance = [pscustomobject]@{
+                installationVersion = "17.0.0.0"
+                installationPath = $knownVs2022Root
+            }
+            $detectedInstances = @($knownVs2022Instance) + @($detectedInstances)
+        }
+    }
+
+    foreach ($detectedInstance in $detectedInstances) {
+        try {
+            $instanceVersion = [version]$detectedInstance.installationVersion
+        }
+        catch {
+            continue
+        }
+
+        if ($instanceVersion.Major -lt 17 -or ($isWindows10Host -and $instanceVersion.Major -ne 17)) {
+            continue
+        }
+
+        if ([string]::IsNullOrWhiteSpace($detectedInstance.installationPath)) { continue }
+        $candidateRoot = ([string]$detectedInstance.installationPath).Trim()
+        $candidateVsDevCmd = Join-Path $candidateRoot "Common7\Tools\VsDevCmd.bat"
+        $candidateCMake = Join-Path $candidateRoot "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+        $candidateNinja = Join-Path $candidateRoot "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
+        $candidateMsvc = Join-Path $candidateRoot "VC\Tools\MSVC"
+
+        if ((Test-Path -LiteralPath $candidateVsDevCmd -PathType Leaf) -and
+            (Test-Path -LiteralPath $candidateCMake -PathType Leaf) -and
+            (Test-Path -LiteralPath $candidateNinja -PathType Leaf) -and
+            (Test-Path -LiteralPath $candidateMsvc -PathType Container)) {
+            $candidateToolset = Get-ChildItem -LiteralPath $candidateMsvc -Directory |
+                Where-Object {
+                    $_.Name -match '^\d+(\.\d+)+' -and
+                    (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\cl.exe") -PathType Leaf) -and
+                    (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\link.exe") -PathType Leaf) -and
+                    (Test-Path -LiteralPath (Join-Path $_.FullName "lib\x64\msvcrtd.lib") -PathType Leaf) -and
+                    (Test-Path -LiteralPath (Join-Path $_.FullName "include\vcruntime.h") -PathType Leaf)
+                } |
+                Sort-Object { [version]$_.Name } -Descending |
+                Select-Object -First 1
+
+            if ($candidateToolset) {
+                $buildToolsPath = $candidateRoot
+                break
+            }
+        }
+    }
+    if (-not $buildToolsPath) {
+        $missingComponents.Add("A Visual Studio instance with MSVC x64/x86, CMake and Ninja was not found. Run install-all.ps1 to install or add the required C++ components.")
     }
 }
 
@@ -100,6 +400,13 @@ if ($buildToolsPath) {
     }
     else {
         $toolsetDirectory = Get-ChildItem -LiteralPath $msvcRoot -Directory |
+            Where-Object {
+                $_.Name -match '^\d+(\.\d+)+$' -and
+                (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\cl.exe") -PathType Leaf) -and
+                (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\link.exe") -PathType Leaf) -and
+                (Test-Path -LiteralPath (Join-Path $_.FullName "lib\x64\msvcrtd.lib") -PathType Leaf) -and
+                (Test-Path -LiteralPath (Join-Path $_.FullName "include\vcruntime.h") -PathType Leaf)
+            } |
             Sort-Object { [version]$_.Name } -Descending |
             Select-Object -First 1
 
@@ -121,41 +428,58 @@ if ($buildToolsPath) {
 }
 
 $sdkIncludeRoot = Join-Path $programFilesX86 "Windows Kits\10\Include"
+$sdkRoot = Join-Path $programFilesX86 "Windows Kits\10"
 $sdkDirectory = $null
+$sdkLibraryRoot = $null
+$sdkCandidates = @()
 if (Test-Path -LiteralPath $sdkIncludeRoot -PathType Container) {
-    $sdkDirectory = Get-ChildItem -LiteralPath $sdkIncludeRoot -Directory |
-        Where-Object { $_.Name -match '^10\.0\.\d+\.\d+$' } |
-        Sort-Object { [version]$_.Name } -Descending |
-        Select-Object -First 1
+    $sdkCandidates = @(
+        Get-ChildItem -LiteralPath $sdkIncludeRoot -Directory |
+            Where-Object {
+                $_.Name -match '^10\.0\.\d+\.\d+$' -and
+                ([version]$_.Name -ge [version]"10.0.19041.0")
+            } |
+            Sort-Object { [version]$_.Name } -Descending
+    )
+}
+
+# Select the newest SDK with all required include and x64 library directories.
+# A partially installed newer SDK must not hide a complete older SDK.
+foreach ($sdkCandidate in $sdkCandidates) {
+    $candidateLibraryRoot = Join-Path $sdkRoot "Lib\$($sdkCandidate.Name)"
+    $requiredSdkPaths = @(
+        (Join-Path $sdkCandidate.FullName "ucrt"),
+        (Join-Path $sdkCandidate.FullName "shared"),
+        (Join-Path $sdkCandidate.FullName "um"),
+        (Join-Path $candidateLibraryRoot "ucrt\x64"),
+        (Join-Path $candidateLibraryRoot "um\x64")
+    )
+
+    $candidateComplete = $true
+    foreach ($requiredSdkPath in $requiredSdkPaths) {
+        if (-not (Test-Path -LiteralPath $requiredSdkPath -PathType Container)) {
+            $candidateComplete = $false
+            break
+        }
+    }
+
+    if ($candidateComplete) {
+        $sdkDirectory = $sdkCandidate
+        $sdkLibraryRoot = $candidateLibraryRoot
+        break
+    }
 }
 
 $sdkVersion = $null
 if (-not $sdkDirectory) {
-    $missingComponents.Add("Windows 10/11 SDK headers under $sdkIncludeRoot.")
+    $missingComponents.Add("A complete Windows 10/11 SDK 10.0.19041 or newer (headers and x64 libraries) was not found under $sdkRoot.")
 }
 else {
     $sdkVersion = $sdkDirectory.Name
-    $sdkLibraryRoot = Join-Path $programFilesX86 "Windows Kits\10\Lib\$sdkVersion"
-
-    foreach ($sdkIncludeSubdirectory in @("ucrt", "shared", "um")) {
-        $sdkIncludePath = Join-Path $sdkDirectory.FullName $sdkIncludeSubdirectory
-        if (-not (Test-Path -LiteralPath $sdkIncludePath -PathType Container)) {
-            $missingComponents.Add("Windows SDK header directory: $sdkIncludePath.")
-        }
-    }
-
-    foreach ($sdkLibraryPath in @(
-        (Join-Path $sdkLibraryRoot "ucrt\x64"),
-        (Join-Path $sdkLibraryRoot "um\x64")
-    )) {
-        if (-not (Test-Path -LiteralPath $sdkLibraryPath -PathType Container)) {
-            $missingComponents.Add("Windows SDK x64 library directory: $sdkLibraryPath.")
-        }
-    }
 }
 
-if (-not (Get-Command "curl.exe" -ErrorAction SilentlyContinue)) {
-    $missingComponents.Add("curl.exe (required for verified clangd and VSIX downloads; normally included with Windows 10/11).")
+if (-not $OfflineRoot -and -not $PreflightOnly -and -not $curlExePath) {
+    $missingComponents.Add("curl.exe was not found in Windows or the Git for Windows runtime directories (ucrt64\\bin, mingw64\\bin, or usr\\bin).")
 }
 
 if ($missingComponents.Count -gt 0) {
@@ -164,20 +488,21 @@ if ($missingComponents.Count -gt 0) {
 Required C++ build components are missing or incomplete:
 $missingText
 
-Install or modify 'Visual Studio Build Tools' in Visual Studio Installer.
-Select the C++ build tools workload and ensure that MSVC x64/x86 build tools,
-a Windows 10/11 SDK, and 'C++ CMake tools for Windows' are selected.
-The setup script does not install these components. After installing them,
-run .\setup.ps1 again.
+Run install-all.ps1 to install or add the C++ build tools workload, MSVC x64/x86, a Windows 10/11 SDK, and C++ CMake tools to an existing Visual Studio installation (or install standalone Build Tools when Visual Studio is absent). Then rerun setup.ps1.
 "@
     throw $message
 }
 
-Write-Host "Detected Build Tools: $buildToolsPath"
+Write-Host "Detected Visual Studio C++ instance: $buildToolsPath"
 Write-Host "Detected MSVC: $($toolsetDirectory.Name)"
 Write-Host "Detected Windows SDK: $sdkVersion"
 Write-Host "Detected CMake: $cmakePath"
 Write-Host "Detected Ninja: $ninjaPath"
+
+if ($PreflightOnly) {
+    Write-Host "Preflight completed successfully. No changes were made." -ForegroundColor Green
+    return
+}
 
 # Install a pinned official clangd release and verify its publisher-provided SHA-256 digest.
 $clangdVersion = "23.1.0"
@@ -192,31 +517,52 @@ if (
     (Test-Path -LiteralPath $clangdExe -PathType Leaf) -and
     (Test-Path -LiteralPath $clangdBuiltinIncludes -PathType Container)
 ) {
-    $installedClangdVersion = (& $clangdExe --version 2>&1 | Select-Object -First 1)
-    $clangdIsValid = ($installedClangdVersion -match "clangd version $([regex]::Escape($clangdVersion))(\s|$)")
+    # Capture the full native output; Select-Object -First 1 on a live
+    # native pipeline can close stdout early and distort the process exit code.
+    $installedClangdVersionOutput = @(& $clangdExe --version 2>&1)
+    $installedClangdVersionExitCode = $LASTEXITCODE
+    $installedClangdVersion = ($installedClangdVersionOutput | Select-Object -First 1)
+    $clangdIsValid = (
+        $installedClangdVersionExitCode -eq 0 -and
+        $installedClangdVersion -match "clangd version $([regex]::Escape($clangdVersion))(\s|$)"
+    )
 }
 
 if (-not $clangdIsValid) {
-    $curlCommand = Get-Command "curl.exe" -ErrorAction SilentlyContinue
-    if (-not $curlCommand) {
-        throw "curl.exe was not found. It is required to download the pinned clangd release."
-    }
-
     $temporaryRoot = Join-Path $env:TEMP ("vscode-settings-clangd-" + [guid]::NewGuid().ToString("N"))
-    $archivePath = Join-Path $temporaryRoot "clangd-windows-$clangdVersion.zip"
     $extractPath = Join-Path $temporaryRoot "extracted"
     New-Item -ItemType Directory -Path $temporaryRoot -Force | Out-Null
 
     try {
-        Write-Host "Downloading official clangd $clangdVersion..."
-        & $curlCommand.Source -fL --retry 2 --connect-timeout 20 --max-time 900 -o $archivePath $clangdArchiveUrl
-        if ($LASTEXITCODE -ne 0) {
-            throw "clangd download failed with curl exit code $LASTEXITCODE."
+        if ($OfflineRoot) {
+            $archivePath = $offlineClangdArchivePath
+            $actualSha256 = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
+            if (-not [string]::Equals($actualSha256, $clangdArchiveSha256, [StringComparison]::OrdinalIgnoreCase) -or
+                -not [string]::Equals($actualSha256, [string]$offlineManifestData.clangd.sha256, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Offline clangd archive SHA-256 verification failed."
+            }
+            Write-Host "Using local clangd archive from the offline kit."
         }
+        else {
+            if (-not $curlExePath) {
+                throw "curl.exe was not found in Windows or the Git for Windows runtime directories."
+            }
+            $archivePath = Join-Path $temporaryRoot "clangd-windows-$clangdVersion.zip"
+            Write-Host "Downloading official clangd $clangdVersion..."
+            $curlResult = Invoke-MosPolytechProcess -ExecutablePath $curlExePath -Arguments @(
+                "-fL", "--silent", "--show-error", "--retry", "2",
+                "--connect-timeout", "20", "--max-time", "900",
+                "-o", $archivePath, $clangdArchiveUrl
+            )
+            if ($curlResult.ExitCode -ne 0) {
+                $curlError = ([string]$curlResult.StandardError).Trim()
+                throw "clangd download failed with curl exit code $($curlResult.ExitCode). $curlError"
+            }
 
-        $actualSha256 = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
-        if (-not [string]::Equals($actualSha256, $clangdArchiveSha256, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "clangd archive SHA-256 mismatch. Expected $clangdArchiveSha256, received $actualSha256."
+            $actualSha256 = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
+            if (-not [string]::Equals($actualSha256, $clangdArchiveSha256, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "clangd archive SHA-256 mismatch. Expected $clangdArchiveSha256, received $actualSha256."
+            }
         }
 
         Expand-Archive -LiteralPath $archivePath -DestinationPath $extractPath -Force
@@ -230,7 +576,7 @@ if (-not $clangdIsValid) {
         $sourceRoot = Split-Path -Parent (Split-Path -Parent $sourceExecutable.FullName)
 
         if (Test-Path -LiteralPath $clangdInstallRoot) {
-            $backupPath = "$clangdInstallRoot.incomplete-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+            $backupPath = "{0}.incomplete-{1}" -f $clangdInstallRoot, (Get-Date -Format "yyyyMMdd-HHmmss")
             Move-Item -LiteralPath $clangdInstallRoot -Destination $backupPath
         }
 
@@ -251,229 +597,23 @@ if (
     throw "clangd installation is incomplete: expected clangd.exe and builtin headers under $clangdInstallRoot"
 }
 
-$clangdVersionOutput = (& $clangdExe --version 2>&1 | Select-Object -First 1)
-if ($clangdVersionOutput -notmatch "clangd version $([regex]::Escape($clangdVersion))(\s|$)") {
+$clangdVersionOutputLines = @(& $clangdExe --version 2>&1)
+$clangdVersionExitCode = $LASTEXITCODE
+$clangdVersionOutput = ($clangdVersionOutputLines | Select-Object -First 1)
+if ($clangdVersionExitCode -ne 0 -or
+    $clangdVersionOutput -notmatch "clangd version $([regex]::Escape($clangdVersion))(\s|$)") {
     throw "Unexpected clangd binary version: $clangdVersionOutput"
 }
 
 Write-Host "Detected clangd: $clangdVersionOutput"
 
-$msvcLibraryPath = Join-Path $toolsetDirectory.FullName "lib\x64"
-if (-not (Test-Path -LiteralPath (Join-Path $msvcLibraryPath "msvcrtd.lib") -PathType Leaf)) {
-    throw "MSVC x64 debug libraries are missing. Modify Build Tools and install the MSVC x64/x86 build tools component."
-}
-
-$sdkIncludeRoot = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\Include"
-$sdkDirectory = Get-ChildItem -LiteralPath $sdkIncludeRoot -Directory |
-    Where-Object { $_.Name -match '^10\.0\.\d+\.\d+$' } |
-    Sort-Object { [version]$_.Name } -Descending |
-    Select-Object -First 1
-
-if (-not $sdkDirectory) {
-    throw "No Windows 10/11 SDK include directory was found under: $sdkIncludeRoot"
-}
-
-$sdkVersion = $sdkDirectory.Name
-$sdkLibraryRoot = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\Lib\$sdkVersion"
-foreach ($sdkLibraryPath in @((Join-Path $sdkLibraryRoot "ucrt\x64"), (Join-Path $sdkLibraryRoot "um\x64"))) {
-    if (-not (Test-Path -LiteralPath $sdkLibraryPath -PathType Container)) {
-        throw "Windows SDK x64 library directory is missing: $sdkLibraryPath"
-    }
-}
-
-Write-Host "Detected Build Tools: $buildToolsPath"
+Write-Host "Detected Visual Studio C++ instance: $buildToolsPath"
 Write-Host "Detected MSVC: $($toolsetDirectory.Name)"
 Write-Host "Detected Windows SDK: $sdkVersion"
 
-$commonSettings = Get-Content -LiteralPath (Join-Path $userSource "settings.json") -Raw | ConvertFrom-Json
 
-# Use one shared settings file on every machine; no device-specific profiles are applied.
-$mergedSettings = [ordered]@{}
-foreach ($property in $commonSettings.PSObject.Properties) {
-    $mergedSettings[$property.Name] = $property.Value
-}
-
-# Resolve Git Bash from Git for Windows, including non-default installation directories.
-$gitBashPath = $null
-$gitCommand = Get-Command "git.exe" -ErrorAction SilentlyContinue
-$programFiles = [Environment]::GetFolderPath("ProgramFiles")
-$programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
-
-$gitBashCandidates = @(
-    (Join-Path $programFiles "Git\bin\bash.exe"),
-    (Join-Path $programFiles "Git\usr\bin\bash.exe"),
-    (Join-Path $programFilesX86 "Git\bin\bash.exe"),
-    (Join-Path $programFilesX86 "Git\usr\bin\bash.exe"),
-    (Join-Path $env:LOCALAPPDATA "Programs\Git\bin\bash.exe"),
-    (Join-Path $env:LOCALAPPDATA "Programs\Git\usr\bin\bash.exe")
-)
-
-foreach ($candidate in $gitBashCandidates) {
-    if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
-        $gitBashPath = (Resolve-Path -LiteralPath $candidate).Path
-        break
-    }
-}
-
-if (-not $gitBashPath -and $gitCommand -and $gitCommand.Source) {
-    $gitPath = $gitCommand.Source
-    $gitDirectory = Split-Path -Parent $gitPath
-
-    if ((Split-Path -Leaf $gitDirectory) -ieq "cmd") {
-        $gitRoot = Split-Path -Parent $gitDirectory
-        foreach ($relativePath in @("bin\bash.exe", "usr\bin\bash.exe")) {
-            $candidate = Join-Path $gitRoot $relativePath
-            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-                $gitBashPath = (Resolve-Path -LiteralPath $candidate).Path
-                break
-            }
-        }
-    }
-
-    if (-not $gitBashPath) {
-        $execPath = (& $gitPath --exec-path 2>$null | Select-Object -First 1)
-        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($execPath)) {
-            $gitRoot = $execPath.Trim()
-            for ($level = 0; $level -lt 3; $level++) {
-                $gitRoot = Split-Path -Parent $gitRoot
-            }
-
-            foreach ($relativePath in @("bin\bash.exe", "usr\bin\bash.exe")) {
-                $candidate = Join-Path $gitRoot $relativePath
-                if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-                    $gitBashPath = (Resolve-Path -LiteralPath $candidate).Path
-                    break
-                }
-            }
-        }
-    }
-}
-
-if (-not $gitBashPath) {
-    throw "Git Bash was not found. Run .\setup.ps1 again to install Git for Windows."
-}
-
-$terminalProfiles = $mergedSettings["terminal.integrated.profiles.windows"]
-if (-not $terminalProfiles) {
-    throw "The shared VS Code settings do not define Windows terminal profiles."
-}
-
-$gitBashProperty = $terminalProfiles.PSObject.Properties["Git Bash"]
-if (-not $gitBashProperty) {
-    throw "The shared VS Code settings do not define the Git Bash terminal profile."
-}
-
-$gitBashProperty.Value | Add-Member -MemberType NoteProperty -Name "path" -Value $gitBashPath -Force
-$mergedSettings["terminal.integrated.defaultProfile.windows"] = "Git Bash"
-
-Write-Host "Detected Git Bash: $gitBashPath"
-
-# Inject toolchain paths detected on this computer.
-$mergedSettings["cmake.cmakePath"] = $cmakePath
-$mergedSettings["cmake.ninjaPath"] = $ninjaPath
-$mergedSettings["C_Cpp.default.compilerPath"] = $compilerPath
-$mergedSettings["clangd.path"] = $clangdExe
-$mergedSettings["clangd.arguments"] = @(
-    "--background-index",
-    "--query-driver=$compilerPath"
-)
-
-# Validate generated settings before touching the current VS Code profile.
-$settingsJson = $mergedSettings | ConvertTo-Json -Depth 20
-$null = $settingsJson | ConvertFrom-Json
-
-$cppProperties = Get-Content -LiteralPath (Join-Path $workspaceSource "c_cpp_properties.json") -Raw | ConvertFrom-Json
-
-foreach ($configuration in $cppProperties.configurations) {
-    # Add or replace these properties safely; the template may not contain them yet.
-    $configuration | Add-Member -MemberType NoteProperty -Name "compilerPath" -Value $compilerPath -Force
-    $configuration | Add-Member -MemberType NoteProperty -Name "windowsSdkVersion" -Value $sdkVersion -Force
-}
-
-$cppPropertiesJson = $cppProperties | ConvertTo-Json -Depth 20
-$null = $cppPropertiesJson | ConvertFrom-Json
-
-$timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
-$backupRoot = Join-Path $env:USERPROFILE "VSCode-Settings-Backups\$timestamp"
-$userTarget = Join-Path $env:APPDATA "Code\User"
-
-New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
-New-Item -ItemType Directory -Path $userTarget -Force | Out-Null
-
-foreach ($fileName in @("settings.json", "keybindings.json")) {
-    $currentFile = Join-Path $userTarget $fileName
-
-    if (Test-Path -LiteralPath $currentFile) {
-        Copy-Item -LiteralPath $currentFile -Destination (Join-Path $backupRoot $fileName)
-    }
-}
-
-Set-Content -LiteralPath (Join-Path $userTarget "settings.json") -Value $settingsJson -Encoding UTF8
-Copy-Item -LiteralPath (Join-Path $userSource "keybindings.json") -Destination (Join-Path $userTarget "keybindings.json") -Force
-
-Write-Host "Applied shared VS Code user settings."
-Write-Host "Backup created at: $backupRoot"
-
-if ($WorkspacePath) {
-    $vscodeTarget = Join-Path $WorkspacePath ".vscode"
-    $workspaceBackup = Join-Path $backupRoot "workspace"
-
-    if (Test-Path -LiteralPath $vscodeTarget) {
-        New-Item -ItemType Directory -Path $workspaceBackup -Force | Out-Null
-        Copy-Item -LiteralPath $vscodeTarget -Destination (Join-Path $workspaceBackup ".vscode") -Recurse -Force
-    }
-
-    $buildScriptTarget = Join-Path $WorkspacePath "build-msvc.bat"
-
-    if (Test-Path -LiteralPath $buildScriptTarget) {
-        New-Item -ItemType Directory -Path $workspaceBackup -Force | Out-Null
-        Copy-Item -LiteralPath $buildScriptTarget -Destination (Join-Path $workspaceBackup "build-msvc.bat") -Force
-    }
-
-    New-Item -ItemType Directory -Path $vscodeTarget -Force | Out-Null
-
-    foreach ($fileName in @("settings.json", "tasks.json", "launch.json")) {
-        Copy-Item -LiteralPath (Join-Path $workspaceSource $fileName) -Destination (Join-Path $vscodeTarget $fileName) -Force
-    }
-
-    Set-Content -LiteralPath (Join-Path $vscodeTarget "c_cpp_properties.json") -Value $cppPropertiesJson -Encoding UTF8
-    Copy-Item -LiteralPath $buildScriptSource -Destination $buildScriptTarget -Force
-    $buildPowerShellTarget = Join-Path $vscodeTarget "build-msvc.ps1"
-    Copy-Item -LiteralPath $buildPowerShellSource -Destination $buildPowerShellTarget -Force
-
-    # Prepare the root C++20 and nested SeaBattle C++17 compilation databases.
-    # This configures CMake only; it does not compile or link programs.
-    $windowsPowerShell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
-    if (-not (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
-        $windowsPowerShellCommand = Get-Command "powershell.exe" -ErrorAction SilentlyContinue
-        if ($windowsPowerShellCommand) {
-            $windowsPowerShell = $windowsPowerShellCommand.Source
-        }
-    }
-    if (-not (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
-        throw "Windows PowerShell was not found; cannot prepare CMake compilation databases."
-    }
-
-    Write-Host "Preparing root CMake compilation database..."
-    & $windowsPowerShell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $buildPowerShellTarget -ConfigureOnly
-    if ($LASTEXITCODE -ne 0) {
-        throw "Root CMake configuration failed with exit code $LASTEXITCODE."
-    }
-
-    $seaBattleProject = Join-Path $WorkspacePath "lab10_sea_battle"
-    if (Test-Path -LiteralPath (Join-Path $seaBattleProject "CMakeLists.txt") -PathType Leaf) {
-        Write-Host "Preparing SeaBattle C++17 compilation database..."
-        & $windowsPowerShell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $buildPowerShellTarget -ConfigureOnly -SeaBattle
-        if ($LASTEXITCODE -ne 0) {
-            throw "SeaBattle CMake configuration failed with exit code $LASTEXITCODE."
-        }
-    }
-
-    Write-Host "Applied workspace configuration to: $vscodeTarget"
-    Write-Host "Applied universal Build Tools launcher to: $buildScriptTarget"
-    Write-Host "Applied PowerShell build orchestrator to: $buildPowerShellTarget"
-}
-
+# Install and verify required extensions before changing any active VS Code settings.
+try {
 if ($InstallExtensions) {
     # Find VS Code's CLI even when its bin directory is not on PATH.
     $codeCommandPath = $null
@@ -503,6 +643,10 @@ if ($InstallExtensions) {
     }
 
     $installedExtensionLines = @(& $codeCommandPath --list-extensions --show-versions 2>$null)
+    $listExitCode = $LASTEXITCODE
+    if ($listExitCode -ne 0) {
+        throw "VS Code CLI could not list installed extensions (exit code $listExitCode). Check that VS Code is installed and can start."
+    }
     $installedExtensionVersions = @{}
 
     foreach ($line in $installedExtensionLines) {
@@ -520,6 +664,58 @@ if ($InstallExtensions) {
         $extensionName = $null
         $extensionVersion = $null
 
+        $extensionDownloadUrl = $null
+        $extensionDownloadSha256 = $null
+        $expectedTargetPlatform = $null
+
+        if ($OfflineRoot) {
+            $offlineRecord = $offlineExtensionMap[$extensionId.ToLowerInvariant()]
+            if (-not $offlineRecord) {
+                throw "Offline kit does not contain a package for required extension: $extensionId"
+            }
+
+            $offlineVsixPath = Join-Path $OfflineRoot ($offlineRecord.file.Replace('/', '\'))
+            $offlineVsixHash = (Get-FileHash -LiteralPath $offlineVsixPath -Algorithm SHA256).Hash
+            if (-not [string]::Equals($offlineVsixHash, [string]$offlineRecord.sha256, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Offline VSIX SHA-256 mismatch: $extensionId"
+            }
+
+            if ($installedExtensionVersions[$extensionId.ToLowerInvariant()] -eq [string]$offlineRecord.version) {
+                Write-Host "Offline extension already installed: $extensionId@$($offlineRecord.version)"
+                continue
+            }
+
+            $offlineArchive = [System.IO.Compression.ZipFile]::OpenRead($offlineVsixPath)
+            try {
+                $offlinePackageEntry = $offlineArchive.GetEntry("extension/package.json")
+                if (-not $offlinePackageEntry) {
+                    throw "Offline VSIX is missing extension/package.json: $extensionId"
+                }
+                $offlineReader = New-Object System.IO.StreamReader($offlinePackageEntry.Open())
+                try {
+                    $offlinePackage = $offlineReader.ReadToEnd() | ConvertFrom-Json
+                }
+                finally {
+                    $offlineReader.Dispose()
+                }
+                $offlinePackageId = "$($offlinePackage.publisher).$($offlinePackage.name)"
+                if ($offlinePackageId -ine $extensionId -or [string]$offlinePackage.version -ne [string]$offlineRecord.version) {
+                    throw "Offline VSIX identity/version mismatch for $extensionId."
+                }
+            }
+            finally {
+                $offlineArchive.Dispose()
+            }
+
+            Write-Host "Installing offline extension: $extensionId@$($offlineRecord.version)"
+            & $codeCommandPath --install-extension $offlineVsixPath --force
+            if ($LASTEXITCODE -ne 0) {
+                throw "VS Code failed to install offline extension $extensionId (exit code $LASTEXITCODE)."
+            }
+            $installedExtensionVersions[$extensionId.ToLowerInvariant()] = [string]$offlineRecord.version
+            continue
+        }
+
         # Pin the two essential C++ extensions; install them from a locally validated VSIX.
         if ($extensionId -eq "llvm-vs-code-extensions.vscode-clangd") {
             $extensionPublisher = "llvm-vs-code-extensions"
@@ -531,6 +727,9 @@ if ($InstallExtensions) {
             $extensionPublisher = "ms-vscode"
             $extensionName = "cpptools"
             $extensionVersion = "1.35.6"
+            $expectedTargetPlatform = "win32-x64"
+            $extensionDownloadUrl = "https://github.com/microsoft/vscode-cpptools/releases/download/v1.35.6/cpptools-windows-x64.vsix"
+            $extensionDownloadSha256 = "5821e3d884792f02ba0da1ffb198770d241e82a441ccf364a043b6fbad8c80eb"
         }
 
         $extensionKey = $extensionId.ToLowerInvariant()
@@ -538,11 +737,116 @@ if ($InstallExtensions) {
 
         if ($extensionVersion) {
             if ($currentExtensionVersion -eq $extensionVersion) {
-                Write-Host "Pinned extension already installed: $extensionId@$extensionVersion"
-                continue
+                $extensionIsCurrent = $true
+
+                if ($extensionId -eq "ms-vscode.cpptools") {
+                    $platformMarkerRoot = Join-Path $env:LOCALAPPDATA "MosPolytech"
+                    $platformMarkerPath = Join-Path $platformMarkerRoot "cpptools-win32-x64-verified.txt"
+                    $expectedMarkerContent = "$extensionVersion|$expectedTargetPlatform|$extensionDownloadSha256"
+
+                    if (Test-Path -LiteralPath $platformMarkerPath -PathType Leaf) {
+                        $markerContent = (Get-Content -LiteralPath $platformMarkerPath -Raw).Trim()
+                        $extensionIsCurrent = ($markerContent -eq $expectedMarkerContent)
+                    }
+                    else {
+                        # The CLI version alone does not prove that the installed VSIX targets
+                        # win32-x64. Repair once from the hash-verified Windows x64 package;
+                        # the repair backup below makes this safe and the marker prevents repeats.
+                        $extensionIsCurrent = $false
+                    }
+                }
+
+                if ($extensionIsCurrent) {
+                    Write-Host "Pinned extension already installed: $extensionId@$extensionVersion"
+                    continue
+                }
+
+                Write-Host "Installed C/C++ package is not the expected $expectedTargetPlatform build; repairing it."
             }
 
             Write-Host "Installing or correcting pinned extension: $extensionId@$extensionVersion"
+
+            if ($extensionId -eq "ms-vscode.cpptools") {
+                # Remove stale/universal or wrong-architecture copies before installing the verified platform VSIX.
+                Write-Host "Removing cached Microsoft C/C++ extension copies..."
+                # The extension directory is removed directly below. Avoid invoking
+                # the CLI uninstaller here: its Node.js deprecation warning is written to
+                # stderr and can become terminating under PowerShell 5.1 with Stop preference.
+                $installedExtensionsRoot = Join-Path $HOME ".vscode\extensions"
+                $installedExtensionsRegistry = Join-Path $installedExtensionsRoot "extensions.json"
+
+                # Back up both the extension files and registry before repairing them.
+                # This backup is removed only after the entire configuration succeeds.
+                $repairBackupRoot = Join-Path $env:LOCALAPPDATA "MosPolytech\ExtensionRegistryBackups"
+                New-Item -ItemType Directory -Path $repairBackupRoot -Force | Out-Null
+                $script:cppToolsRepairBackupDirectory = Join-Path $repairBackupRoot (
+                    "cpp-tools-repair-{0}-{1}" -f (Get-Date -Format "yyyyMMdd-HHmmss-fff"), [guid]::NewGuid().ToString("N")
+                )
+                New-Item -ItemType Directory -Path $script:cppToolsRepairBackupDirectory -Force | Out-Null
+                $foldersBackup = Join-Path $script:cppToolsRepairBackupDirectory "extension-folders"
+                New-Item -ItemType Directory -Path $foldersBackup -Force | Out-Null
+
+                if (Test-Path -LiteralPath $installedExtensionsRegistry -PathType Leaf) {
+                    Copy-Item -LiteralPath $installedExtensionsRegistry -Destination (Join-Path $script:cppToolsRepairBackupDirectory "extensions.json") -Force
+                }
+                if (Test-Path -LiteralPath $installedExtensionsRoot -PathType Container) {
+                    foreach ($existingCppToolsFolder in Get-ChildItem -LiteralPath $installedExtensionsRoot -Directory -Filter "ms-vscode.cpptools-*") {
+                        Copy-Item -LiteralPath $existingCppToolsFolder.FullName -Destination $foldersBackup -Recurse -Force
+                    }
+                }
+
+                # VS Code tracks installed extensions in extensions.json. Remove the stale
+                # C/C++ registration before deleting its folder; otherwise a local VSIX
+                # reinstall sees the stale record and fails with "Please restart VS Code".
+                if (Test-Path -LiteralPath $installedExtensionsRegistry -PathType Leaf) {
+                    $registryEntries = @(Get-Content -LiteralPath $installedExtensionsRegistry -Raw | ConvertFrom-Json)
+                    $remainingRegistryEntries = @(
+                        $registryEntries | Where-Object {
+                            $_.identifier.id -ine "ms-vscode.cpptools"
+                        }
+                    )
+
+                    if ($remainingRegistryEntries.Count -ne $registryEntries.Count) {
+                        $registryBackupDirectory = Join-Path $env:LOCALAPPDATA "MosPolytech\ExtensionRegistryBackups"
+                        New-Item -ItemType Directory -Path $registryBackupDirectory -Force | Out-Null
+                        $registryBackupPath = Join-Path $registryBackupDirectory (
+                            "extensions-before-cpptools-repair-{0}.json" -f (Get-Date -Format "yyyyMMdd-HHmmss-fff")
+                        )
+                        Copy-Item -LiteralPath $installedExtensionsRegistry -Destination $registryBackupPath -Force
+
+                        $registryTemporaryPath = Join-Path $installedExtensionsRoot (
+                            "extensions.json.mospolytech-{0}.tmp" -f [guid]::NewGuid().ToString("N")
+                        )
+                        try {
+                            $registryJson = ConvertTo-Json -InputObject ([object[]]$remainingRegistryEntries) -Depth 100
+                            Set-Content -LiteralPath $registryTemporaryPath -Value $registryJson -Encoding UTF8
+
+                            $verifiedRegistryEntries = @(Get-Content -LiteralPath $registryTemporaryPath -Raw | ConvertFrom-Json)
+                            $remainingCppToolsEntries = @(
+                                $verifiedRegistryEntries | Where-Object {
+                                    $_.identifier.id -ieq "ms-vscode.cpptools"
+                                }
+                            )
+                            if ($remainingCppToolsEntries.Count -ne 0) {
+                                throw "Could not safely remove the stale C/C++ registration from extensions.json."
+                            }
+
+                            Move-Item -LiteralPath $registryTemporaryPath -Destination $installedExtensionsRegistry -Force
+                            Write-Host "Removed stale C/C++ extension registration. Registry backup: $registryBackupPath"
+                        }
+                        finally {
+                            if (Test-Path -LiteralPath $registryTemporaryPath -PathType Leaf) {
+                                Remove-Item -LiteralPath $registryTemporaryPath -Force
+                            }
+                        }
+                    }
+                }
+
+                if (Test-Path -LiteralPath $installedExtensionsRoot -PathType Container) {
+                    Get-ChildItem -LiteralPath $installedExtensionsRoot -Directory -Filter "ms-vscode.cpptools-*" |
+                        Remove-Item -Recurse -Force
+                }
+            }
         }
         else {
             if ($installedExtensionVersions.ContainsKey($extensionKey)) {
@@ -556,14 +860,16 @@ if ($InstallExtensions) {
                 $installedExtensionVersions[$extensionKey] = "installed"
             }
             else {
-                Write-Warning "Marketplace installation failed for $extensionId (exit code $LASTEXITCODE). Re-run .\setup.ps1 when the connection is available."
+                throw "Required VS Code extension installation failed for $extensionId (exit code $LASTEXITCODE). No active settings were changed. Check internet access and rerun .\setup.ps1."
             }
             continue
         }
 
-        $extensionUrl = "https://marketplace.visualstudio.com/_apis/public/gallery/publishers/$extensionPublisher/vsextensions/$extensionName/$extensionVersion/vspackage"
-        $curlCommand = Get-Command "curl.exe" -ErrorAction SilentlyContinue
-        if (-not $curlCommand) {
+        $extensionUrl = $extensionDownloadUrl
+        if ([string]::IsNullOrWhiteSpace($extensionUrl)) {
+            $extensionUrl = "https://marketplace.visualstudio.com/_apis/public/gallery/publishers/$extensionPublisher/vsextensions/$extensionName/$extensionVersion/vspackage"
+        }
+        if (-not $curlExePath) {
             throw "curl.exe was not found; cannot download the pinned VS Code extension $extensionId."
         }
 
@@ -575,9 +881,24 @@ if ($InstallExtensions) {
 
         try {
             Write-Host "Downloading $extensionId@$extensionVersion..."
-            & $curlCommand.Source -fL --compressed --retry 2 --connect-timeout 20 --max-time 1800 -o $downloadPath $extensionUrl
-            if ($LASTEXITCODE -ne 0) {
-                throw "Download failed for $extensionId (curl exit code $LASTEXITCODE)."
+            # The VSIX is already a ZIP archive. Do not request HTTP content encoding:
+            # some Git for Windows curl builds do not implement --compressed.
+            $curlResult = Invoke-MosPolytechProcess -ExecutablePath $curlExePath -Arguments @(
+                "-fL", "--silent", "--show-error", "--retry", "2",
+                "--connect-timeout", "20", "--max-time", "1800",
+                "-o", $downloadPath, $extensionUrl
+            )
+            if ($curlResult.ExitCode -ne 0) {
+                $curlError = ([string]$curlResult.StandardError).Trim()
+                throw "Download failed for $extensionId (curl exit code $($curlResult.ExitCode)). $curlError"
+            }
+
+            if (-not [string]::IsNullOrWhiteSpace($extensionDownloadSha256)) {
+                $downloadSha256 = (Get-FileHash -LiteralPath $downloadPath -Algorithm SHA256).Hash
+                if (-not [string]::Equals($downloadSha256, $extensionDownloadSha256, [StringComparison]::OrdinalIgnoreCase)) {
+                    throw "Downloaded VSIX SHA-256 mismatch for $extensionId. Expected $extensionDownloadSha256, received $downloadSha256."
+                }
+                Write-Host "Verified official $expectedTargetPlatform VSIX SHA-256."
             }
 
             $stream = [System.IO.File]::OpenRead($downloadPath)
@@ -645,11 +966,17 @@ if ($InstallExtensions) {
 
             & $codeCommandPath --install-extension $vsixPath --force
             if ($LASTEXITCODE -ne 0) {
+                if ($extensionId -eq "ms-vscode.cpptools") {
+                    Restore-CppToolsRepairBackup
+                    throw "VS Code failed to install $extensionId from the verified local VSIX (exit code $LASTEXITCODE). The previous extension was restored."
+                }
                 throw "VS Code failed to install $extensionId from the verified local VSIX (exit code $LASTEXITCODE)."
             }
 
             $installedExtensionVersions[$extensionKey] = $extensionVersion
             Write-Host "Installed $extensionId@$extensionVersion"
+
+
         }
         finally {
             if (Test-Path -LiteralPath $temporaryRoot) {
@@ -659,4 +986,443 @@ if ($InstallExtensions) {
     }
 }
 
-Write-Host "Done. Restart VS Code or run 'Developer: Reload Window' to reload the configuration."
+Write-Host "Required extension installation stage completed." -ForegroundColor Green
+
+if ($InstallExtensions) {
+    $verifiedExtensions = @(& $codeCommandPath --list-extensions --show-versions 2>$null)
+    $verifyListExitCode = $LASTEXITCODE
+    if ($verifyListExitCode -ne 0) {
+        throw "VS Code CLI failed while verifying installed extensions (exit code $verifyListExitCode)."
+    }
+    $verifiedMap = @{}
+    foreach ($line in $verifiedExtensions) {
+        $parts = $line.Trim() -split "@", 2
+        if ($parts.Count -eq 2) {
+            $verifiedMap[$parts[0].ToLowerInvariant()] = $parts[1]
+        }
+    }
+
+    if ($OfflineRoot) {
+        foreach ($requiredExtension in $offlineManifestData.extensions) {
+            if ($verifiedMap[$requiredExtension.id.ToLowerInvariant()] -ne [string]$requiredExtension.version) {
+                throw "Offline extension verification failed: $($requiredExtension.id)@$($requiredExtension.version). Active VS Code settings have not been changed."
+            }
+        }
+    }
+    else {
+        foreach ($requiredExtension in @{
+            "llvm-vs-code-extensions.vscode-clangd" = "0.6.0"
+            "ms-vscode.cpptools" = "1.35.6"
+        }.GetEnumerator()) {
+            if ($verifiedMap[$requiredExtension.Key] -ne $requiredExtension.Value) {
+                throw "Required extension verification failed: $($requiredExtension.Key)@$($requiredExtension.Value). Active VS Code settings have not been changed."
+            }
+        }
+
+        # Every extension declared in extensions.txt is required. Do not report a
+        # complete environment when a CMake or support extension silently failed.
+        $requiredExtensionIds = @(Get-Content -LiteralPath $extensionsFile |
+            ForEach-Object { $_.Trim() } |
+            Where-Object { $_ -and -not $_.StartsWith("#") })
+        foreach ($requiredExtensionId in $requiredExtensionIds) {
+            if (-not $verifiedMap.ContainsKey($requiredExtensionId.ToLowerInvariant())) {
+                throw "Required extension is missing after installation: $requiredExtensionId. Active VS Code settings have not been changed."
+            }
+        }
+    }
+
+    # Persist platform-package provenance only after VS Code's own CLI confirms the pinned version.
+    $cppToolsVersion = "1.35.6"
+    if (-not $OfflineRoot -and $verifiedMap["ms-vscode.cpptools"] -eq $cppToolsVersion) {
+        $platformMarkerRoot = Join-Path $env:LOCALAPPDATA "MosPolytech"
+        New-Item -ItemType Directory -Path $platformMarkerRoot -Force | Out-Null
+        $platformMarkerPath = Join-Path $platformMarkerRoot "cpptools-win32-x64-verified.txt"
+        $platformMarkerContent = "$cppToolsVersion|win32-x64|5821e3d884792f02ba0da1ffb198770d241e82a441ccf364a043b6fbad8c80eb"
+        Set-Content -LiteralPath $platformMarkerPath -Value $platformMarkerContent -Encoding ASCII
+    }
+
+    Write-Host "Required clangd and Microsoft C/C++ extensions verified before configuration changes." -ForegroundColor Green
+}
+
+}
+catch {
+    $extensionError = $_
+    try {
+        Restore-CppToolsRepairBackup
+    }
+    catch {
+        throw ("Extension installation failed: {0} Recovery also failed: {1}" -f $extensionError.Exception.Message, $_.Exception.Message)
+    }
+    throw $extensionError
+}
+
+$commonSettings = Get-Content -LiteralPath (Join-Path $userSource "settings.json") -Raw | ConvertFrom-Json
+
+# Use one shared settings file on every machine; no device-specific profiles are applied.
+$mergedSettings = [ordered]@{}
+foreach ($property in $commonSettings.PSObject.Properties) {
+    $mergedSettings[$property.Name] = $property.Value
+}
+
+# Resolve Git Bash from Git for Windows, including non-default installation directories.
+$gitBashPath = $null
+$gitCommand = Get-Command "git.exe" -ErrorAction SilentlyContinue
+$programFiles = [Environment]::GetFolderPath("ProgramFiles")
+$programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+
+$gitBashCandidates = @(
+    (Join-Path $programFiles "Git\bin\bash.exe"),
+    (Join-Path $programFiles "Git\usr\bin\bash.exe"),
+    (Join-Path $programFilesX86 "Git\bin\bash.exe"),
+    (Join-Path $programFilesX86 "Git\usr\bin\bash.exe"),
+    (Join-Path $env:LOCALAPPDATA "Programs\Git\bin\bash.exe"),
+    (Join-Path $env:LOCALAPPDATA "Programs\Git\usr\bin\bash.exe")
+)
+
+foreach ($candidate in $gitBashCandidates) {
+    if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+        $gitBashPath = (Resolve-Path -LiteralPath $candidate).Path
+        break
+    }
+}
+
+if (-not $gitBashPath -and $gitCommand -and $gitCommand.Source) {
+    $gitPath = $gitCommand.Source
+    $gitDirectory = Split-Path -Parent $gitPath
+
+    if ((Split-Path -Leaf $gitDirectory) -ieq "cmd") {
+        $gitRoot = Split-Path -Parent $gitDirectory
+        foreach ($relativePath in @("bin\bash.exe", "usr\bin\bash.exe")) {
+            $candidate = Join-Path $gitRoot $relativePath
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                $gitBashPath = (Resolve-Path -LiteralPath $candidate).Path
+                break
+            }
+        }
+    }
+
+    if (-not $gitBashPath) {
+        $execPathResult = Invoke-MosPolytechProcess -ExecutablePath $gitPath -Arguments @("--exec-path")
+        $execPath = ([string]$execPathResult.StandardOutput).Trim()
+        if ($execPathResult.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($execPath)) {
+            $gitRoot = $execPath.Trim()
+            for ($level = 0; $level -lt 3; $level++) {
+                $gitRoot = Split-Path -Parent $gitRoot
+            }
+
+            foreach ($relativePath in @("bin\bash.exe", "usr\bin\bash.exe")) {
+                $candidate = Join-Path $gitRoot $relativePath
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                    $gitBashPath = (Resolve-Path -LiteralPath $candidate).Path
+                    break
+                }
+            }
+        }
+    }
+}
+
+if (-not $gitBashPath) {
+    throw "Git Bash was not found. Run .\setup.ps1 again to install Git for Windows."
+}
+
+$terminalProfiles = $mergedSettings["terminal.integrated.profiles.windows"]
+if (-not $terminalProfiles) {
+    throw "The shared VS Code settings do not define Windows terminal profiles."
+}
+
+$gitBashProperty = $terminalProfiles.PSObject.Properties["Git Bash"]
+if (-not $gitBashProperty) {
+    throw "The shared VS Code settings do not define the Git Bash terminal profile."
+}
+
+$gitBashProperty.Value | Add-Member -MemberType NoteProperty -Name "path" -Value $gitBashPath -Force
+$mergedSettings["terminal.integrated.defaultProfile.windows"] = "Git Bash"
+
+Write-Host "Detected Git Bash: $gitBashPath"
+
+# Prepare a wrapper that starts clangd inside the selected MSVC environment.
+$vsDevCmdPath = Join-Path $buildToolsPath "Common7\Tools\VsDevCmd.bat"
+if (-not (Test-Path -LiteralPath $vsDevCmdPath -PathType Leaf)) {
+    throw "VsDevCmd.bat was not found in the detected Build Tools installation: $vsDevCmdPath"
+}
+$clangdWrapperPath = Join-Path (Split-Path -Parent $clangdExe) "clangd-msvc.cmd"
+$clangdWrapperContent = @"
+@echo off
+call "$vsDevCmdPath" -arch=amd64 -host_arch=amd64 -vcvars_ver=$($toolsetDirectory.Name) >NUL 2>NUL
+if errorlevel 1 exit /b 1
+"%~dp0clangd.exe" %*
+"@
+
+# Inject toolchain paths detected on this computer.
+$mergedSettings["cmake.cmakePath"] = $cmakePath
+$mergedSettings["cmake.ninjaPath"] = $ninjaPath
+$mergedSettings["C_Cpp.default.compilerPath"] = $compilerPath
+$mergedSettings["clangd.path"] = $clangdWrapperPath
+$mergedSettings["clangd.useScriptAsExecutable"] = $true
+$mergedSettings["clangd.arguments"] = @(
+    "--background-index"
+)
+
+# Validate generated settings before touching the current VS Code profile.
+$settingsJson = $mergedSettings | ConvertTo-Json -Depth 20
+$null = $settingsJson | ConvertFrom-Json
+
+$cppProperties = Get-Content -LiteralPath (Join-Path $workspaceSource "c_cpp_properties.json") -Raw | ConvertFrom-Json
+
+foreach ($configuration in $cppProperties.configurations) {
+    # Add or replace these properties safely; the template may not contain them yet.
+    $configuration | Add-Member -MemberType NoteProperty -Name "compilerPath" -Value $compilerPath -Force
+    $configuration | Add-Member -MemberType NoteProperty -Name "windowsSdkVersion" -Value $sdkVersion -Force
+}
+
+$cppPropertiesJson = $cppProperties | ConvertTo-Json -Depth 20
+$null = $cppPropertiesJson | ConvertFrom-Json
+
+$timestamp = "{0}-{1}" -f (Get-Date -Format "yyyyMMdd-HHmmss-fff"), ([guid]::NewGuid().ToString("N").Substring(0, 8))
+$backupRoot = Join-Path $env:USERPROFILE "VSCode-Settings-Backups\$timestamp"
+$userTarget = Join-Path $env:APPDATA "Code\User"
+$userTargetExisted = Test-Path -LiteralPath $userTarget -PathType Container
+
+if ((Test-Path -LiteralPath $userTarget) -and -not $userTargetExisted) {
+    throw "The VS Code User settings path exists but is not a directory: $userTarget"
+}
+
+# Create a complete snapshot before changing any active VS Code configuration.
+New-Item -ItemType Directory -Path $backupRoot -ErrorAction Stop | Out-Null
+$clangdWrapperBackup = Join-Path $backupRoot "clangd-msvc.cmd"
+if (Test-Path -LiteralPath $clangdWrapperPath) {
+    if (-not (Test-Path -LiteralPath $clangdWrapperPath -PathType Leaf)) {
+        throw "The clangd wrapper path exists but is not a file: $clangdWrapperPath"
+    }
+    Copy-Item -LiteralPath $clangdWrapperPath -Destination $clangdWrapperBackup -Force -ErrorAction Stop
+    if (-not (Test-Path -LiteralPath $clangdWrapperBackup -PathType Leaf)) {
+        throw "Failed to verify the clangd wrapper backup: $clangdWrapperBackup"
+    }
+}
+
+
+foreach ($fileName in @("settings.json", "keybindings.json")) {
+    $currentFile = Join-Path $userTarget $fileName
+
+    if (Test-Path -LiteralPath $currentFile) {
+        if (-not (Test-Path -LiteralPath $currentFile -PathType Leaf)) {
+            throw "Expected a file but found another item at: $currentFile"
+        }
+
+        $backupFile = Join-Path $backupRoot $fileName
+        Copy-Item -LiteralPath $currentFile -Destination $backupFile -ErrorAction Stop
+
+        if (-not (Test-Path -LiteralPath $backupFile -PathType Leaf)) {
+            throw "Failed to verify the backup copy: $backupFile"
+        }
+    }
+}
+
+if ($WorkspacePath) {
+    $vscodeTarget = Join-Path $WorkspacePath ".vscode"
+    $workspaceBackup = Join-Path $backupRoot "workspace"
+
+    if (Test-Path -LiteralPath $vscodeTarget) {
+        if (-not (Test-Path -LiteralPath $vscodeTarget -PathType Container)) {
+            throw "The workspace .vscode path exists but is not a directory: $vscodeTarget"
+        }
+
+        New-Item -ItemType Directory -Path $workspaceBackup -Force -ErrorAction Stop | Out-Null
+        $vscodeBackupTarget = Join-Path $workspaceBackup ".vscode"
+        Copy-Item -LiteralPath $vscodeTarget -Destination $vscodeBackupTarget -Recurse -Force -ErrorAction Stop
+
+        if (-not (Test-Path -LiteralPath $vscodeBackupTarget -PathType Container)) {
+            throw "Failed to verify the workspace .vscode backup: $vscodeBackupTarget"
+        }
+    }
+
+    $buildScriptTarget = Join-Path $WorkspacePath "build-msvc.bat"
+
+    if (Test-Path -LiteralPath $buildScriptTarget) {
+        if (-not (Test-Path -LiteralPath $buildScriptTarget -PathType Leaf)) {
+            throw "The workspace build-msvc.bat path exists but is not a file: $buildScriptTarget"
+        }
+
+        New-Item -ItemType Directory -Path $workspaceBackup -Force -ErrorAction Stop | Out-Null
+        $buildScriptBackupTarget = Join-Path $workspaceBackup "build-msvc.bat"
+        Copy-Item -LiteralPath $buildScriptTarget -Destination $buildScriptBackupTarget -Force -ErrorAction Stop
+
+        if (-not (Test-Path -LiteralPath $buildScriptBackupTarget -PathType Leaf)) {
+            throw "Failed to verify the workspace launcher backup: $buildScriptBackupTarget"
+        }
+    }
+}
+
+Write-Host "Complete configuration backup created at: $backupRoot"
+
+try {
+    Set-Content -LiteralPath $clangdWrapperPath -Value $clangdWrapperContent -Encoding ASCII -ErrorAction Stop
+    if (-not (Test-Path -LiteralPath $clangdWrapperPath -PathType Leaf)) {
+        throw "Failed to create the clangd MSVC launcher: $clangdWrapperPath"
+    }
+    Write-Host "Applied clangd MSVC environment launcher: $clangdWrapperPath"
+
+    New-Item -ItemType Directory -Path $userTarget -Force -ErrorAction Stop | Out-Null
+
+    Set-Content -LiteralPath (Join-Path $userTarget "settings.json") -Value $settingsJson -Encoding UTF8
+    Copy-Item -LiteralPath (Join-Path $userSource "keybindings.json") -Destination (Join-Path $userTarget "keybindings.json") -Force
+
+    Write-Host "Applied shared VS Code user settings."
+
+    if ($WorkspacePath) {
+        $vscodeTarget = Join-Path $WorkspacePath ".vscode"
+        New-Item -ItemType Directory -Path $vscodeTarget -Force | Out-Null
+
+        $workspaceTemplateRoot = if ($workspaceMode -eq "CMake") {
+            $workspaceSource
+        }
+        else {
+            $genericWorkspaceSource
+        }
+
+        foreach ($fileName in @("settings.json", "tasks.json", "launch.json")) {
+            Copy-Item -LiteralPath (Join-Path $workspaceTemplateRoot $fileName) -Destination (Join-Path $vscodeTarget $fileName) -Force
+        }
+
+        Set-Content -LiteralPath (Join-Path $vscodeTarget "c_cpp_properties.json") -Value $cppPropertiesJson -Encoding UTF8
+
+        if ($workspaceMode -eq "CMake") {
+            Copy-Item -LiteralPath $buildScriptSource -Destination (Join-Path $WorkspacePath "build-msvc.bat") -Force
+
+            $buildPowerShellTarget = Join-Path $vscodeTarget "build-msvc.ps1"
+            Copy-Item -LiteralPath $buildPowerShellSource -Destination $buildPowerShellTarget -Force
+
+            # Prepare the root C++20 and nested SeaBattle C++17 compilation databases.
+            # This configures CMake only; it does not compile or link programs.
+            $windowsPowerShell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+            if (-not (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
+                $windowsPowerShellCommand = Get-Command "powershell.exe" -ErrorAction SilentlyContinue
+                if ($windowsPowerShellCommand) {
+                    $windowsPowerShell = $windowsPowerShellCommand.Source
+                }
+            }
+            if (-not (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
+                throw "Windows PowerShell was not found; cannot prepare CMake compilation databases."
+            }
+
+            Write-Host "Preparing root CMake compilation database..."
+            & $windowsPowerShell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $buildPowerShellTarget -ConfigureOnly
+            if ($LASTEXITCODE -ne 0) {
+                throw "Root CMake configuration failed with exit code $LASTEXITCODE."
+            }
+
+            $seaBattleProject = Join-Path $WorkspacePath "lab10_sea_battle"
+            if (Test-Path -LiteralPath (Join-Path $seaBattleProject "CMakeLists.txt") -PathType Leaf) {
+                Write-Host "Preparing SeaBattle C++17 compilation database..."
+                & $windowsPowerShell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $buildPowerShellTarget -ConfigureOnly -SeaBattle
+                if ($LASTEXITCODE -ne 0) {
+                    throw "SeaBattle CMake configuration failed with exit code $LASTEXITCODE."
+                }
+            }
+
+            Write-Host "Applied CMake workspace configuration to: $vscodeTarget"
+            Write-Host "Applied universal Build Tools launcher to: $(Join-Path $WorkspacePath 'build-msvc.bat')"
+            Write-Host "Applied PowerShell build orchestrator to: $buildPowerShellTarget"
+        }
+        else {
+            $activeBuildTarget = Join-Path $vscodeTarget "build-active-cpp.ps1"
+            Copy-Item -LiteralPath $genericBuildSource -Destination $activeBuildTarget -Force
+            Write-Host "Applied generic MSVC active-file build configuration to: $vscodeTarget"
+            Write-Host "F5 builds the active C++ source file and launches it in an external console."
+            Write-Host "This generic mode compiles one active translation unit. Multi-file projects should use their own CMake/project build configuration."
+        }
+    }
+
+    Write-Host "VS Code configuration changes completed successfully."
+}
+catch {
+    $originalError = $_
+    $rollbackErrors = [System.Collections.Generic.List[string]]::new()
+
+    Write-Warning "Configuration application failed. Restoring the previous VS Code settings and workspace files..."
+
+    $clangdWrapperBackup = Join-Path $backupRoot "clangd-msvc.cmd"
+    try {
+        if (Test-Path -LiteralPath $clangdWrapperBackup -PathType Leaf) {
+            Copy-Item -LiteralPath $clangdWrapperBackup -Destination $clangdWrapperPath -Force -ErrorAction Stop
+        }
+        elseif (Test-Path -LiteralPath $clangdWrapperPath -PathType Leaf) {
+            Remove-Item -LiteralPath $clangdWrapperPath -Force -ErrorAction Stop
+        }
+    }
+    catch {
+        $rollbackErrors.Add("Could not restore clangd MSVC launcher: $($_.Exception.Message)")
+    }
+
+    foreach ($fileName in @("settings.json", "keybindings.json")) {
+        $targetFile = Join-Path $userTarget $fileName
+        $backupFile = Join-Path $backupRoot $fileName
+
+        try {
+            if (Test-Path -LiteralPath $backupFile -PathType Leaf) {
+                Copy-Item -LiteralPath $backupFile -Destination $targetFile -Force -ErrorAction Stop
+            }
+            elseif (Test-Path -LiteralPath $targetFile -PathType Leaf) {
+                Remove-Item -LiteralPath $targetFile -Force -ErrorAction Stop
+            }
+        }
+        catch {
+            $rollbackErrors.Add("Could not restore $($fileName): $($_.Exception.Message)")
+        }
+    }
+
+    if ($WorkspacePath) {
+        $vscodeTarget = Join-Path $WorkspacePath ".vscode"
+        $vscodeBackup = Join-Path $backupRoot "workspace\.vscode"
+
+        try {
+            if (Test-Path -LiteralPath $vscodeBackup -PathType Container) {
+                if (Test-Path -LiteralPath $vscodeTarget) {
+                    Remove-Item -LiteralPath $vscodeTarget -Recurse -Force -ErrorAction Stop
+                }
+                Copy-Item -LiteralPath $vscodeBackup -Destination $WorkspacePath -Recurse -Force -ErrorAction Stop
+            }
+            elseif (Test-Path -LiteralPath $vscodeTarget) {
+                Remove-Item -LiteralPath $vscodeTarget -Recurse -Force -ErrorAction Stop
+            }
+        }
+        catch {
+            $rollbackErrors.Add("Could not restore the workspace .vscode directory: $($_.Exception.Message)")
+        }
+
+        $buildScriptTarget = Join-Path $WorkspacePath "build-msvc.bat"
+        $buildScriptBackup = Join-Path $backupRoot "workspace\build-msvc.bat"
+
+        try {
+            if (Test-Path -LiteralPath $buildScriptBackup -PathType Leaf) {
+                Copy-Item -LiteralPath $buildScriptBackup -Destination $buildScriptTarget -Force -ErrorAction Stop
+            }
+            elseif (Test-Path -LiteralPath $buildScriptTarget -PathType Leaf) {
+                Remove-Item -LiteralPath $buildScriptTarget -Force -ErrorAction Stop
+            }
+        }
+        catch {
+            $rollbackErrors.Add("Could not restore build-msvc.bat: $($_.Exception.Message)")
+        }
+    }
+
+    if ($rollbackErrors.Count -gt 0) {
+        $rollbackDetails = $rollbackErrors -join [Environment]::NewLine
+        Write-Warning "The rollback encountered errors:"
+        foreach ($rollbackError in $rollbackErrors) {
+            Write-Warning $rollbackError
+        }
+
+        throw "Configuration failed: $($originalError.Exception.Message) Rollback was incomplete: $rollbackDetails"
+    }
+
+    Write-Warning "The previous VS Code settings and workspace configuration were restored."
+    Write-Warning "CMake build directories and compilation databases are intentionally preserved for diagnosis; they are not rolled back."
+    throw $originalError
+}
+
+if (-not [string]::IsNullOrWhiteSpace($script:cppToolsRepairBackupDirectory) -and
+    (Test-Path -LiteralPath $script:cppToolsRepairBackupDirectory -PathType Container)) {
+    Remove-Item -LiteralPath $script:cppToolsRepairBackupDirectory -Recurse -Force
+    Write-Host "Removed temporary Microsoft C/C++ repair backup after successful configuration."
+}

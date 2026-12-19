@@ -1,95 +1,173 @@
-# Universal VS Code + MSVC + clangd setup
+# MosPolytech C++ development environment
 
-This repository contains one shared Windows configuration for the MosPolytech C++ labs. There are no per-device profiles: the same `setup.ps1` entry point detects the local environment and applies the same configuration on every supported computer.
+One Windows setup for Git, Visual Studio Code, the MSVC C++ toolchain, Windows SDK, CMake, Ninja, clangd, VS Code extensions and the shared editor configuration.
 
-## What `setup.ps1` does
+The supported installation entry point is **`install-all.ps1`**. It detects what is already installed and installs only missing or incomplete components. It does not install the full Visual Studio IDE when standalone Build Tools are sufficient.
 
-1. Detects Visual Studio Code and Git Bash. If either is missing, it installs it through Windows Package Manager (`winget`):
-   - `Microsoft.VisualStudioCode`
-   - `Git.Git`
-2. Checks for the existing Visual Studio Build Tools C++ toolchain. It does **not** install or modify Build Tools, MSVC, Windows SDK, CMake, or Ninja.
-3. Reports all missing C++ components together and stops before applying the VS Code configuration if the toolchain is incomplete.
-4. Downloads the official Windows x64 clangd 23.1.0 archive, verifies its SHA-256 digest, and installs it under `%LOCALAPPDATA%\Programs\clangd\23.1.0\`.
-5. Applies the shared user settings and keybindings. Git Bash is configured as the default integrated terminal; PowerShell and Command Prompt remain available.
-6. Installs the extensions listed in `extensions.txt`. clangd extension 0.6.0 and Microsoft C/C++ 1.35.6 are pinned and their installed versions are checked.
-7. If `polytech_lab` is found, backs up its current `.vscode` configuration, applies the shared workspace files, and prepares C++20 and SeaBattle C++17 compilation databases. It configures CMake but does not compile programs.
-8. If `polytech_lab` is not present, it skips only the workspace-specific steps. VS Code user settings and extensions can still be configured.
+## Supported computers
 
-Existing VS Code `settings.json`, `keybindings.json`, and workspace `.vscode` files are backed up under `%USERPROFILE%\VSCode-Settings-Backups\<timestamp>` before replacement. The shared user settings and keybindings are authoritative, so add personal preferences to this repository if they should be reproduced on every device.
+- **Windows 11 x64:** primary supported installation path. Uses a compatible existing Visual Studio 2022+ toolchain or installs current Visual Studio Build Tools.
+- **Windows 10 22H2 x64 (build 19045):** legacy compatibility path using Visual Studio 2022 Build Tools. Windows 10 reached end of standard support on October 14, 2025. Keep the computer covered by the applicable Extended Security Updates program. Current Visual Studio host support requirements can change; this path is best-effort and Windows 11 is recommended.
+- **Not supported by this installer:** 32-bit Windows, Windows 10 versions earlier than 22H2, Windows 10/11 ARM64, and Windows editions in S mode.
 
-The repository never stores project source code, build output, caches, downloaded toolchain binaries, passwords, authentication tokens, VS Code global storage, or session databases. Sign in to GitHub and Copilot separately on each computer.
+Microsoft references:
+- [Visual Studio 2026 system requirements](https://learn.microsoft.com/en-us/visualstudio/releases/2026/vs-system-requirements)
+- [Visual Studio 2022 system requirements](https://learn.microsoft.com/en-us/visualstudio/releases/2022/system-requirements)
+- [Windows 10 support lifecycle](https://support.microsoft.com/en-us/windows/windows-10-support-has-ended-on-october-14-2025)
 
-## Requirements
+## Online one-command installation
 
-- Windows 10/11 x64.
-- `winget` is needed only when VS Code or Git for Windows is missing. It is provided by Microsoft's **App Installer**.
-- Visual Studio Build Tools with:
-  - MSVC x64/x86 build tools and the x64 debug runtime library (`msvcrtd.lib`);
-  - a Windows 10/11 SDK;
-  - `VsDevCmd.bat`;
-  - the **C++ CMake tools for Windows** component (CMake and Ninja).
-- Internet access for the initial clangd and extension downloads.
+Use this on an internet-connected computer. Open **Windows PowerShell as Administrator** and run the complete block:
 
-The full Visual Studio IDE is not required. The Build Tools components must be installed manually in Visual Studio Installer. The setup script only detects and validates them.
+```
+$ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 
-## First-time setup
+$installerUri = "https://raw.githubusercontent.com/lvukrsn/vscode-settings/main/install-all.ps1"
+$installerPath = Join-Path $env:TEMP "MosPolytech-Install-All.ps1"
 
-### Get this repository
+Invoke-WebRequest -UseBasicParsing -Uri $installerUri -OutFile $installerPath
 
-The repository is private. The GitHub account used on the computer must have read access.
+$workspacePath = Read-Host "Path to the folder containing your C++ labs (press Enter to configure VS Code only)"
+$arguments = @("-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $installerPath)
+if (-not [string]::IsNullOrWhiteSpace($workspacePath)) {
+    $arguments += @("-WorkspacePath", $workspacePath)
+}
 
-If Git is already installed:
+& powershell.exe @arguments
+$installerExitCode = $LASTEXITCODE
 
-```powershell
-New-Item -ItemType Directory -Force "$HOME\source\repos" | Out-Null
-Set-Location "$HOME\source\repos"
-git clone https://github.com/lvukrsn/vscode-settings.git
+if ($installerExitCode -eq 3010) {
+    Write-Warning "Installation needs a Windows restart. Restart, then run this same block again."
+}
+elseif ($installerExitCode -ne 0) {
+    throw "MosPolytech setup failed with exit code $installerExitCode. Review the log under %LOCALAPPDATA%\\MosPolytech\\InstallLogs."
+}
 ```
 
-If Git is not installed yet, open this repository in a browser while signed in to GitHub, choose **Code → Download ZIP**, extract the archive, and open PowerShell in the extracted `vscode-settings` folder. The setup script will install Git for Windows.
+The installer does not require Git, VS Code, winget, or Visual Studio to be preinstalled. It downloads Git and VS Code from their official distribution endpoints, verifies Authenticode signatures, then installs or reuses the C++ toolchain.
 
-### Run the setup
+### What gets installed or reused
 
-```powershell
-Set-Location "$HOME\source\repos\vscode-settings"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\setup.ps1"
+1. Git for Windows, including Git Bash.
+2. Visual Studio Code stable for the current Windows user.
+3. A compatible Visual Studio C++ toolchain:
+   - Windows 11: compatible installed Visual Studio 2022+ instance, otherwise current standalone Build Tools.
+   - Windows 10 22H2: Visual Studio 2022 (17.x) path.
+4. MSVC x64/x86 compiler and linker, Windows SDK, CMake and Ninja.
+5. The pinned clangd release and the required C++ VS Code extensions.
+6. Shared VS Code user settings, keybindings and optional workspace configuration.
+
+The installer detects a complete existing toolchain before installing anything. If a compatible Visual Studio installation exists but lacks required components, it adds them to that instance. It does not remove existing Visual Studio installations.
+
+The configuration repository is cloned into `%LOCALAPPDATA%\\MosPolytech\\InstallCache\\repository`. It is deliberately separate from `%USERPROFILE%\\source\\repos`; the installer never resets or overwrites a user's working repository. Existing installer-cache changes are preserved: updates use fast-forward-only Git operations.
+
+Logs are stored in `%LOCALAPPDATA%\\MosPolytech\\InstallLogs`.
+
+## Workspace selection
+
+The online command asks for the folder containing your labs. You can also pass it directly:
+
+```
+.\install-all.ps1 -WorkspacePath "D:\University\CppLabs"
 ```
 
-If you extracted a ZIP, run the second command from the extracted folder instead. When Git for Windows is installed, its installer may request UAC administrator approval.
+The path must already exist. It can be a single project or a folder containing several separate laboratory folders. If no path is supplied, the installer configures user-level VS Code settings and extensions only; it does not guess the user's project directory.
 
-If `polytech_lab` is located at `$HOME\source\repos\polytech_lab` or beside `vscode-settings`, the script detects it automatically. Otherwise, it skips workspace configuration. You can later rerun setup and pass a project path explicitly:
+The project source code is never downloaded, moved, or edited by this repository.
 
-```powershell
-.\setup.ps1 -WorkspacePath "D:\Projects\polytech_lab"
+## Offline installation
+
+Offline deployment is **Windows 11 x64 only**. Build the kit on an internet-connected Windows 11 x64 computer with VS Code installed and all extensions in `extensions.txt` available to the profile.
+
+Run PowerShell as Administrator in the cloned repository:
+
+```
+.\Prepare-OfflineKit.ps1 -OutputPath "D:\MosPolytech-OfflineKit"
 ```
 
-### Install missing C++ components
+The builder downloads the VS Code and Git installers, the pinned clangd archive, the VSIX files and a Visual Studio Build Tools offline layout. It verifies signatures, hashes, package identities and the layout, then runs the consolidated OfflineKit checks. The layout may require many gigabytes; use a drive with at least 20 GB free and a short output path.
 
-If setup reports missing components, open **Visual Studio Installer → Modify → Build Tools** and select the C++ build tools workload, MSVC x64/x86 build tools, a Windows 10/11 SDK, and **C++ CMake tools for Windows**. Run `setup.ps1` again after installation.
+Copy the entire kit folder to the target Windows 11 x64 computer. Run:
 
-## C++ language tooling
+```
+.\install.bat
+```
 
-- **clangd 23.1.0** provides completion, signature help, navigation, live diagnostics, background indexing, and Quick Fix actions.
-- The root CMake project uses C++20. The independent `lab10_sea_battle` project uses C++17. clangd uses the nearest `build/compile_commands.json`.
-- **Microsoft C/C++** remains installed for the native Windows debugger (`cppvsdbg`). Its IntelliSense engine and diagnostics are disabled in this workspace so clangd is the only C++ language server.
-- CMake automatic configure-on-open/edit is disabled. The shared build launcher owns configuration and preserves a build directory if its toolchain marker does not match.
+To configure a particular labs folder, pass it through the batch entry point:
 
-## Build and run
+```
+.\install.bat -WorkspacePath "D:\University\CppLabs"
+```
 
-Open the `polytech_lab` folder in VS Code.
+If Build Tools requests a restart, restart Windows and run the same `install.bat` command again. The installer resumes by detecting already-installed components. It copies the Visual Studio layout to `%LOCALAPPDATA%\\MosPolytech\\BuildToolsLayout`, a stable location that must not be moved.
 
-- `Alt+Q` builds and starts the active root C++ program.
-- `CMake: Build all` builds the root labs.
-- `SeaBattle: Build Server` builds the SeaBattle server.
-- `SeaBattle: Build Tests` builds the SeaBattle tests.
+Validate an existing kit with:
+
+```
+.\Test-OfflineKit.ps1 -KitPath "D:\MosPolytech-OfflineKit"
+```
+
+The offline installer verifies the payload hashes before running any installer. It also checks Authenticode signatures and refuses incomplete or modified payloads.
+
+## Existing toolchain only
+
+If Git, VS Code and a complete supported MSVC toolchain are already installed, you can configure VS Code without installing Build Tools:
+
+```
+git clone --branch main https://github.com/lvukrsn/vscode-settings.git
+Set-Location .\vscode-settings
+.\setup.ps1 -WorkspacePath "D:\University\CppLabs"
+```
+
+This path does not install or modify MSVC, Windows SDK, CMake or Ninja. If Git or VS Code is missing, use the online one-command installer instead.
+
+## Workspace build modes
+
+The configurator chooses a mode based on the selected workspace:
+
+- **CMake mode:** used when the workspace root contains `CMakeLists.txt`. It configures the root CMake project and, when present, the independent `lab10_sea_battle` project.
+- **Generic MSVC mode:** used when the workspace root has no `CMakeLists.txt`. F5 compiles all C++ source files located directly beside the active `.cpp` and links local `.lib` files. Keep independent labs with separate `main()` functions in different folders. Complex projects with multiple targets, custom DLL steps or nested build dependencies need their own CMake/project configuration.
+
+The generic mode supports ordinary lab folders; it is not intended to infer arbitrary C++ project architectures.
+
+## C++ tooling
+
+- **MSVC** compiles and links the Windows C++ programs.
+- **CMake + Ninja** configure and execute CMake-based builds.
+- **clangd** provides C++ completion, navigation, diagnostics and indexing. A generated launcher initializes the selected MSVC environment so clangd can find the MSVC standard library headers.
+- **Microsoft C/C++** provides the native Windows debugger (`cppvsdbg`). Its separate IntelliSense engine is disabled so clangd remains the active language server.
+- **Git Bash** is the default integrated terminal. PowerShell and Command Prompt remain available.
+
+The generic Windows console workflow currently targets ordinary narrow string literals encoded for Windows-1251 because that matches the Russian console behavior observed on the tested machine. UTF-8 source files are still expected. This is a Windows-console compatibility setting, not a general C++ encoding recommendation.
+
+## Backups and recovery
+
+Before changing VS Code settings, the configurator creates a timestamped backup under:
+
+`%USERPROFILE%\\VSCode-Settings-Backups\\<timestamp>`
+
+It backs up existing user settings, keybindings and workspace `.vscode` files before replacing them. If configuration application fails, it attempts to restore the previous files and reports any rollback errors. Existing CMake build folders are preserved separately when their compiler/toolchain marker does not match.
+
+Installation is designed to be repeatable: rerunning the setup checks installed versions and applies the same configuration without intentionally creating duplicate toolchains or overwriting project source files.
+
+## Validation
+
+The repository includes:
+
+- `Test-Repository.ps1`: PowerShell syntax, JSON, required-file, branch, path-isolation and entry-point checks.
+- `Test-OfflineKit.ps1`: repository/offline-kit static checks and, when `-KitPath` is supplied, payload hashes, installer signatures, Visual Studio layout verification, clangd archive and VSIX identity checks.
+- GitHub Actions validation on pushes and pull requests.
+
+The CI checks validate script syntax and repository structure; they do not replace installation tests on clean Windows virtual machines. Before distributing a release, test the online path on clean Windows 11 and Windows 10 22H2 x64 virtual machines, and the offline path on clean Windows 11 x64.
 
 ## Updating
 
-When using a Git clone:
+For an existing repository clone:
 
-```powershell
-git -C "$HOME\source\repos\vscode-settings" pull
+```
+git -C "$HOME\source\repos\vscode-settings" pull --ff-only
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HOME\source\repos\vscode-settings\setup.ps1"
 ```
 
-Run the same setup command after changing computers or updating this repository. Existing VS Code settings are backed up on every run.
+The online installer maintains its own isolated source checkout under `%LOCALAPPDATA%`; it does not update or repurpose the user's development clone.

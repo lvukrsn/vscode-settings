@@ -1,7 +1,8 @@
 #requires -Version 5.1
 [CmdletBinding()]
 param(
-    [string]$WorkspacePath
+    [string]$WorkspacePath,
+    [string]$OfflineRoot
 )
 
 $ErrorActionPreference = "Stop"
@@ -63,15 +64,16 @@ function Get-GitBashPath {
             }
         }
 
-        $execPath = (& $gitPath --exec-path 2>$null | Select-Object -First 1)
-        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($execPath)) {
-            $gitRoot = $execPath.Trim()
-            for ($level = 0; $level -lt 3; $level++) {
-                $gitRoot = Split-Path -Parent $gitRoot
-            }
+        # Resolve Git Bash from the Git executable's installation tree.
+        # Avoid starting Git only to discover its exec-path.
+        $gitRootCandidates = @(
+            (Split-Path -Parent $gitDirectory),
+            (Split-Path -Parent (Split-Path -Parent $gitDirectory))
+        ) | Select-Object -Unique
 
+        foreach ($gitRootCandidate in $gitRootCandidates) {
             foreach ($relativePath in @("bin\bash.exe", "usr\bin\bash.exe")) {
-                $candidate = Join-Path $gitRoot $relativePath
+                $candidate = Join-Path $gitRootCandidate $relativePath
                 if (Test-Path -LiteralPath $candidate -PathType Leaf) {
                     return (Resolve-Path -LiteralPath $candidate).Path
                 }
@@ -109,7 +111,8 @@ function Install-WinGetPackage {
     Write-Host "Installing $PackageId through Windows Package Manager..." -ForegroundColor Cyan
     Write-Host "Git for Windows may request UAC administrator approval; approve it to continue."
 
-    & $WinGetPath install --id $PackageId --exact --source winget --silent --accept-source-agreements --accept-package-agreements
+    # Keep winget progress visible without adding native output to this function's success pipeline.
+    & $WinGetPath install --id $PackageId --exact --source winget --silent --accept-source-agreements --accept-package-agreements | Out-Host
     $installExitCode = $LASTEXITCODE
 
     if ($installExitCode -ne 0) {
@@ -120,7 +123,7 @@ function Install-WinGetPackage {
 Write-Host "=== Universal VS Code environment setup ===" -ForegroundColor Cyan
 
 if (-not [Environment]::Is64BitOperatingSystem) {
-    throw "This setup supports Windows 10/11 x64 only."
+    throw "This setup requires Windows 10/11 x64."
 }
 
 $nativeArchitecture = $env:PROCESSOR_ARCHITEW6432
@@ -135,9 +138,67 @@ if ([Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
     throw "This setup supports Windows only."
 }
 
-if ([Environment]::OSVersion.Version.Major -lt 10) {
-    throw "This setup supports Windows 10/11 only."
+$detectedWindowsVersion = [Environment]::OSVersion.Version
+if ($detectedWindowsVersion.Major -ne 10 -or $detectedWindowsVersion.Build -lt 19045) {
+    throw "This setup requires Windows 10 version 22H2 (build 19045) or newer, or Windows 11 x64. Windows 10 is out of standard support; use applicable ESU coverage and prefer Windows 11. Detected build: $($detectedWindowsVersion.Build)"
 }
+
+# The current OfflineKit contains the Visual Studio 2026 Build Tools layout and
+# remains Windows 11-only. The online installer selects VS 2022 Build Tools on Windows 10.
+if (-not [string]::IsNullOrWhiteSpace($OfflineRoot) -and $detectedWindowsVersion.Build -lt 22000) {
+    throw "This OfflineKit currently supports Windows 11 only. On Windows 10, use the online install-all.ps1 launcher instead."
+}
+
+$repoRoot = $PSScriptRoot
+$syncScript = Join-Path $repoRoot "sync.ps1"
+
+if (-not [string]::IsNullOrWhiteSpace($OfflineRoot)) {
+    if (-not (Test-Path -LiteralPath (Join-Path $OfflineRoot "offline-manifest.json") -PathType Leaf)) {
+        throw "OfflineRoot must point to a complete offline kit containing offline-manifest.json: $OfflineRoot"
+    }
+    $OfflineRoot = (Resolve-Path -LiteralPath $OfflineRoot).Path
+}
+
+if (-not (Test-Path -LiteralPath $syncScript -PathType Leaf)) {
+    throw "sync.ps1 was not found: $syncScript"
+}
+
+if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
+    Write-Host "No workspace path supplied. Only user-level VS Code settings and extensions will be configured."
+}
+elseif (-not (Test-Path -LiteralPath $WorkspacePath -PathType Container)) {
+    throw "WorkspacePath must point to an existing folder containing the user's labs: $WorkspacePath"
+}
+else {
+    $WorkspacePath = (Resolve-Path -LiteralPath $WorkspacePath).Path
+}
+
+$syncParameters = @{
+    InstallExtensions = $true
+}
+if (-not [string]::IsNullOrWhiteSpace($OfflineRoot)) {
+    $syncParameters["OfflineRoot"] = $OfflineRoot
+}
+
+if (-not [string]::IsNullOrWhiteSpace($WorkspacePath)) {
+    $syncParameters["WorkspacePath"] = (Resolve-Path -LiteralPath $WorkspacePath).Path
+    Write-Host "Project workspace: $($syncParameters.WorkspacePath)" -ForegroundColor Green
+}
+else {
+    Write-Warning "No workspace path was supplied. VS Code user settings and extensions will be configured; workspace-specific launch/tasks files will be skipped."
+}
+$preflightParameters = @{}
+if (-not [string]::IsNullOrWhiteSpace($OfflineRoot)) {
+    $preflightParameters["OfflineRoot"] = $OfflineRoot
+}
+if ($syncParameters.ContainsKey("WorkspacePath")) {
+    $preflightParameters["WorkspacePath"] = $syncParameters["WorkspacePath"]
+}
+$preflightParameters["PreflightOnly"] = $true
+
+Write-Host ""
+Write-Host "Running read-only toolchain and configuration preflight..." -ForegroundColor Cyan
+& $syncScript @preflightParameters
 
 $codeCliPath = Get-VSCodeCliPath
 $gitBashPath = Get-GitBashPath
@@ -151,6 +212,10 @@ if (-not $gitBashPath) {
 }
 
 if ($missingApps.Count -gt 0) {
+    if (-not [string]::IsNullOrWhiteSpace($OfflineRoot)) {
+        throw "VS Code or Git Bash is missing. Run install.bat from the offline kit so local installers can be applied; setup.ps1 does not install base applications in offline mode."
+    }
+
     $winGetPath = Get-WinGetPath
 
     if (-not $winGetPath) {
@@ -188,46 +253,76 @@ if (-not $gitBashPath) {
 Write-Host "VS Code CLI: $codeCliPath" -ForegroundColor Green
 Write-Host "Git Bash:    $gitBashPath" -ForegroundColor Green
 
-$repoRoot = $PSScriptRoot
-$syncScript = Join-Path $repoRoot "sync.ps1"
 
-if (-not (Test-Path -LiteralPath $syncScript -PathType Leaf)) {
-    throw "sync.ps1 was not found: $syncScript"
-}
-
-if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
-    $candidatePaths = @(
-        (Join-Path (Split-Path -Parent $repoRoot) "polytech_lab"),
-        (Join-Path $HOME "source\repos\polytech_lab")
-    ) | Select-Object -Unique
-
-    foreach ($candidate in $candidatePaths) {
-        if (Test-Path -LiteralPath (Join-Path $candidate "CMakeLists.txt") -PathType Leaf) {
-            $WorkspacePath = (Resolve-Path -LiteralPath $candidate).Path
-            break
-        }
-    }
-}
-elseif (-not (Test-Path -LiteralPath (Join-Path $WorkspacePath "CMakeLists.txt") -PathType Leaf)) {
-    throw "WorkspacePath must point to a project root containing CMakeLists.txt: $WorkspacePath"
-}
-
-$syncParameters = @{
-    InstallExtensions = $true
-}
-
-if (-not [string]::IsNullOrWhiteSpace($WorkspacePath)) {
-    $syncParameters["WorkspacePath"] = (Resolve-Path -LiteralPath $WorkspacePath).Path
-    Write-Host "Project workspace: $($syncParameters.WorkspacePath)" -ForegroundColor Green
-}
-else {
-    Write-Warning "polytech_lab was not found. VS Code user settings and extensions will be configured; workspace-specific files and compilation databases will be skipped."
-}
 
 Write-Host ""
 Write-Host "Checking the MSVC / Windows SDK / CMake / Ninja toolchain and applying configuration..." -ForegroundColor Cyan
 & $syncScript @syncParameters
 
+if ($syncParameters.ContainsKey("WorkspacePath")) {
+    $configuredWorkspacePath = [string]$syncParameters["WorkspacePath"]
+    $workspaceLaunchPath = Join-Path $configuredWorkspacePath ".vscode\launch.json"
+
+    if (-not (Test-Path -LiteralPath $workspaceLaunchPath -PathType Leaf)) {
+        throw "Workspace setup completed, but the launch configuration is missing: $workspaceLaunchPath"
+    }
+
+    # Create a per-user shortcut that opens exactly the lab workspace folder
+    # explicitly selected by the user. It may contain many separate lab folders.
+    try {
+        $desktopPath = [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
+        if ([string]::IsNullOrWhiteSpace($desktopPath)) {
+            $desktopPath = Join-Path $HOME "Desktop"
+        }
+        if (-not (Test-Path -LiteralPath $desktopPath -PathType Container)) {
+            New-Item -ItemType Directory -Path $desktopPath -Force | Out-Null
+        }
+
+        $codeBinDirectory = Split-Path -Parent $codeCliPath
+        $codeInstallDirectory = Split-Path -Parent $codeBinDirectory
+        $codeExecutablePath = Join-Path $codeInstallDirectory "Code.exe"
+
+        $shortcutTarget = if (Test-Path -LiteralPath $codeExecutablePath -PathType Leaf) {
+            $codeExecutablePath
+        }
+        else {
+            $codeCliPath
+        }
+
+        $shortcutPath = Join-Path $desktopPath "MosPolytech C++ Labs.lnk"
+        $shell = New-Object -ComObject WScript.Shell
+        $shortcut = $shell.CreateShortcut($shortcutPath)
+        $shortcut.TargetPath = $shortcutTarget
+        $shortcut.Arguments = '--new-window "' + $configuredWorkspacePath + '"'
+        $shortcut.WorkingDirectory = $configuredWorkspacePath
+        $shortcut.Description = "Open the MosPolytech C++ labs in the configured VS Code workspace."
+        if (Test-Path -LiteralPath $codeExecutablePath -PathType Leaf) {
+            $shortcut.IconLocation = "$codeExecutablePath,0"
+        }
+        $shortcut.Save()
+
+        Write-Host "Desktop shortcut created: $shortcutPath" -ForegroundColor Green
+    }
+    catch {
+        Write-Warning "Could not create the desktop shortcut: $($_.Exception.Message)"
+    }
+
+    # Open the exact selected lab workspace in its own VS Code window so F5
+    # loads the corresponding .vscode\launch.json configuration.
+    Write-Host ""
+    Write-Host "Opening the configured project workspace in a new VS Code window..." -ForegroundColor Cyan
+    & $codeCliPath --new-window $configuredWorkspacePath
+    $openWorkspaceExitCode = $LASTEXITCODE
+
+    if ($openWorkspaceExitCode -eq 0) {
+        $configuredWorkspaceName = Split-Path -Leaf $configuredWorkspacePath
+        Write-Host "Opened VS Code workspace: $configuredWorkspacePath" -ForegroundColor Green
+        Write-Host "Use the new window titled $configuredWorkspaceName for F5 debugging." -ForegroundColor Green
+    }
+    else {
+        Write-Warning "VS Code CLI returned exit code $openWorkspaceExitCode. Use the desktop shortcut 'MosPolytech C++ Labs' to open the configured workspace."
+    }
+}
+
 Write-Host ""
 Write-Host "Universal setup completed successfully." -ForegroundColor Green
-Write-Host "Restart VS Code or run 'Developer: Reload Window' to reload the configuration."

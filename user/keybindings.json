@@ -1,13 +1,8 @@
 // Place your key bindings in this file to override the defaults
 [
     {
-        "key": "alt+q",
-        "command": "workbench.action.debug.start",
-        "when": "debuggersAvailable && debugState == 'inactive'"
-    },
-    {
         "key": "f5",
-        "command": "-workbench.action.debug.start",
+        "command": "workbench.action.debug.start",
         "when": "debuggersAvailable && debugState == 'inactive'"
     }
 ]

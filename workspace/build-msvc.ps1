@@ -20,28 +20,160 @@ if ($SeaBattle) {
 $buildDir = Join-Path $projectRoot "build"
 $markerName = ".vscode-msvc-toolchain.json"
 
-# Find the standalone Build Tools installation.
-$vswherePath = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-if (-not (Test-Path -LiteralPath $vswherePath -PathType Leaf)) {
-    throw "vswhere.exe was not found. Install Visual Studio Build Tools with the C++ workload."
+# Find a complete Visual Studio C++ instance (Community, Professional,
+# Enterprise, or standalone Build Tools). Do not require the Build Tools edition:
+# the MSVC compiler and CMake/Ninja components are also installed in full VS editions.
+$programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
+    $programFilesX86 = [Environment]::GetFolderPath("ProgramFiles")
 }
 
-$buildToolsPath = (& $vswherePath -latest -products Microsoft.VisualStudio.Product.BuildTools -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
-if ([string]::IsNullOrWhiteSpace($buildToolsPath)) {
-    throw "No Visual Studio Build Tools installation with the MSVC x64/x86 component was found."
+$vswhereCandidates = @(
+    (Join-Path $programFilesX86 "Microsoft Visual Studio\Installer\vswhere.exe"),
+    (Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Microsoft Visual Studio\Installer\vswhere.exe")
+) | Select-Object -Unique
+
+$vswherePath = $vswhereCandidates |
+    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+    Select-Object -First 1
+
+if (-not $vswherePath) {
+    throw "vswhere.exe was not found. Install Visual Studio 2022/2026 or Visual Studio Build Tools with the C++ workload."
 }
-$buildToolsPath = $buildToolsPath.Trim()
 
-$vsDevCmdPath = Join-Path $buildToolsPath "Common7\Tools\VsDevCmd.bat"
-$cmakePath = Join-Path $buildToolsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
-$ninjaPath = Join-Path $buildToolsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
+$hostOsVersion = [Environment]::OSVersion.Version
+$isWindows10Host = ($hostOsVersion.Major -eq 10 -and $hostOsVersion.Build -lt 22000)
 
-foreach ($path in @($vsDevCmdPath, $cmakePath, $ninjaPath)) {
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-        throw "Required Build Tools file is missing: $path. Add the C++ CMake tools component."
+$vswhereStartInfo = New-Object System.Diagnostics.ProcessStartInfo
+$vswhereStartInfo.FileName = $vswherePath
+$vswhereStartInfo.Arguments = '-all -products "*" -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json'
+$vswhereStartInfo.UseShellExecute = $false
+$vswhereStartInfo.RedirectStandardOutput = $true
+$vswhereStartInfo.RedirectStandardError = $true
+$vswhereStartInfo.CreateNoWindow = $true
+$vswhereProcess = New-Object System.Diagnostics.Process
+$vswhereProcess.StartInfo = $vswhereStartInfo
+
+try {
+    if (-not $vswhereProcess.Start()) {
+        throw "Could not start vswhere.exe: $vswherePath"
+    }
+    $vswhereStdoutTask = $vswhereProcess.StandardOutput.ReadToEndAsync()
+    $vswhereStderrTask = $vswhereProcess.StandardError.ReadToEndAsync()
+    $vswhereProcess.WaitForExit()
+    $vswhereExitCode = $vswhereProcess.ExitCode
+    $detectedOutput = $vswhereStdoutTask.Result
+    $vswhereErrorOutput = $vswhereStderrTask.Result
+}
+finally {
+    $vswhereProcess.Dispose()
+}
+
+if ($vswhereExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($detectedOutput)) {
+    try {
+        $detectedInstances = @(([string]$detectedOutput) | ConvertFrom-Json)
+        $detectedInstances = @($detectedInstances | Sort-Object {
+            try { [version]$_.installationVersion } catch { [version]"0.0" }
+        } -Descending)
+    }
+    catch {
+        $detectedInstances = @()
+    }
+}
+else {
+    $detectedInstances = @()
+}
+
+# Windows 10 uses the known VS 2022 Build Tools path as a deterministic
+# fallback if vswhere output cannot be parsed by this PowerShell host.
+if ($isWindows10Host) {
+    $knownVs2022Root = Join-Path $programFilesX86 "Microsoft Visual Studio\2022\BuildTools"
+    if (Test-Path -LiteralPath $knownVs2022Root -PathType Container) {
+        $knownVs2022Instance = [pscustomobject]@{
+            installationVersion = "17.0.0.0"
+            installationPath = $knownVs2022Root
+        }
+        $detectedInstances = @($knownVs2022Instance) + @($detectedInstances)
     }
 }
 
+$visualStudioInstances = foreach ($detectedInstance in $detectedInstances) {
+    try {
+        $instanceVersion = [version]$detectedInstance.installationVersion
+    }
+    catch {
+        continue
+    }
+
+    # Windows 10 must use the VS 2022 (17.x) toolchain. Windows 11 can use VS 2026 too.
+    if ($instanceVersion.Major -lt 17 -or ($isWindows10Host -and $instanceVersion.Major -ne 17)) {
+        continue
+    }
+
+    if ([string]::IsNullOrWhiteSpace($detectedInstance.installationPath)) {
+        continue
+    }
+
+    $candidateRoot = ([string]$detectedInstance.installationPath).Trim()
+    $candidateVsDevCmd = Join-Path $candidateRoot "Common7\Tools\VsDevCmd.bat"
+    $candidateCMake = Join-Path $candidateRoot "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+    $candidateNinja = Join-Path $candidateRoot "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
+    $candidateMsvcRoot = Join-Path $candidateRoot "VC\Tools\MSVC"
+
+    if (
+        -not (Test-Path -LiteralPath $candidateVsDevCmd -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $candidateCMake -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $candidateNinja -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $candidateMsvcRoot -PathType Container)
+    ) {
+        continue
+    }
+
+    $candidateToolset = Get-ChildItem -LiteralPath $candidateMsvcRoot -Directory |
+        Where-Object {
+            $_.Name -match '^\d+(\.\d+)+' -and
+            (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\cl.exe") -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\link.exe") -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $_.FullName "lib\x64\msvcrtd.lib") -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $_.FullName "include\vcruntime.h") -PathType Leaf)
+        } |
+        Sort-Object { [version]$_.Name } -Descending |
+        Select-Object -First 1
+
+    if (-not $candidateToolset) {
+        continue
+    }
+
+    [PSCustomObject]@{
+        InstallationPath = $candidateRoot
+        VsDevCmdPath = $candidateVsDevCmd
+        CMakePath = $candidateCMake
+        NinjaPath = $candidateNinja
+        MsvcRoot = $candidateMsvcRoot
+        ToolsetDirectory = $candidateToolset
+    }
+}
+
+$selectedInstance = $visualStudioInstances | Select-Object -First 1
+if (-not $selectedInstance) {
+    throw "No complete Visual Studio C++ instance was found. Install the MSVC x64/x86 component and the C++ CMake tools (CMake and Ninja) in Visual Studio Installer."
+}
+
+$buildToolsPath = $selectedInstance.InstallationPath
+$vsDevCmdPath = $selectedInstance.VsDevCmdPath
+$cmakePath = $selectedInstance.CMakePath
+$ninjaPath = $selectedInstance.NinjaPath
+
+# Select a complete MSVC toolset BEFORE initializing the developer environment.
+# Reuse the complete toolset already verified for the selected Visual Studio instance.
+$msvcRoot = Join-Path $buildToolsPath "VC\Tools\MSVC"
+$toolsetDirectory = $selectedInstance.ToolsetDirectory
+
+if (-not (Test-Path -LiteralPath $msvcRoot -PathType Container) -or -not $toolsetDirectory) {
+    throw "The selected Visual Studio instance does not contain a complete MSVC x64 toolset: $buildToolsPath"
+}
+
+$toolsetVersion = $toolsetDirectory.Name
 # Remove inherited developer variables from the PowerShell process as well.
 # Variables cleared by VsDevCmd do not appear in its "set" output, so they
 # must be removed before importing the fresh environment.
@@ -83,7 +215,7 @@ set "CL="
 set "_CL_="
 set "LINK="
 set "_LINK_="
-call "$vsDevCmdPath" -arch=amd64 -host_arch=amd64 >nul
+call "$vsDevCmdPath" -arch=amd64 -host_arch=amd64 -vcvars_ver=$toolsetVersion >nul
 if errorlevel 1 exit /b 1
 set
 "@
@@ -119,7 +251,7 @@ foreach ($line in $environmentLines) {
     }
 }
 
-# Resolve the compiler from the Build Tools instance selected by vswhere.
+# Resolve the compiler from the Visual Studio instance selected by vswhere.
 # Do not trust VCToolsInstallDir blindly: a previously opened VS developer shell can
 # leave stale Community/Insiders variables in the process environment.
 $msvcRoot = Join-Path $buildToolsPath "VC\Tools\MSVC"
@@ -128,6 +260,13 @@ if (-not (Test-Path -LiteralPath $msvcRoot -PathType Container)) {
 }
 
 $toolsetDirectory = Get-ChildItem -LiteralPath $msvcRoot -Directory |
+    Where-Object {
+        $_.Name -match '^\d+(\.\d+)+$' -and
+        (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\cl.exe") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\link.exe") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $_.FullName "lib\x64\msvcrtd.lib") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $_.FullName "include\vcruntime.h") -PathType Leaf)
+    } |
     Sort-Object { [version]$_.Name } -Descending |
     Select-Object -First 1
 
@@ -173,7 +312,7 @@ if (-not (Test-Path -LiteralPath $runtimeLibrary -PathType Leaf)) {
 
 $env:LIB = $libraryPaths -join ";"
 
-Write-Host "Build Tools: $buildToolsPath"
+Write-Host "Visual Studio instance: $buildToolsPath"
 Write-Host "MSVC: $toolsetVersion"
 Write-Host "Compiler: $compilerPath"
 Write-Host "CMake: $cmakePath"
@@ -184,8 +323,8 @@ Write-Host "MSVC libraries: $msvcLibraryPath"
 # The marker belongs to this launcher. A build folder without a matching marker is treated
 # as a cache from another toolchain and is preserved under a timestamped backup name.
 $toolchainMarker = [ordered]@{
-    LauncherVersion = 3
-    BuildTools = $buildToolsPath
+    LauncherVersion = 4
+    VisualStudio = $buildToolsPath
     MSVC = $toolsetVersion
     Compiler = $compilerPath
     CMake = $cmakePath
@@ -239,7 +378,7 @@ if ($needsConfigure) {
         "-DCMAKE_EXPORT_COMPILE_COMMANDS:BOOL=ON"
     )
 
-    Write-Host "Configuring the project with the detected MSVC Build Tools..."
+    Write-Host "Configuring the project with the detected Visual Studio MSVC toolchain..."
     & $cmakePath @configureArguments
 
     if ($LASTEXITCODE -ne 0) {
