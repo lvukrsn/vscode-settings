@@ -106,6 +106,9 @@ function Get-CompleteBuildToolsPath {
     }
 
     foreach ($instance in $instances) {
+        try { $instanceVersion = [version]$instance.installationVersion } catch { continue }
+        if ($instanceVersion.Major -lt 17) { continue }
+
         $root = [string]$instance.installationPath
         if ([string]::IsNullOrWhiteSpace($root) -or -not (Test-Path -LiteralPath $root -PathType Container)) {
             continue
