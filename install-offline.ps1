@@ -344,7 +344,28 @@ EnableFSMonitor=Disabled
         $localLayout = Join-Path $env:LOCALAPPDATA "MosPolytech\BuildToolsLayout"
         $localLayoutExe = Join-Path $localLayout "vs_BuildTools.exe"
 
-        if (-not (Test-Path -LiteralPath $localLayoutExe -PathType Leaf)) {
+        # A previous interrupted copy must not be mistaken for a usable layout.
+        $localLayoutValid = $false
+        $localLayoutMetadata = @("Catalog.json", "ChannelManifest.json", "response.json")
+        $localPackagesRoot = Join-Path $localLayout "packages"
+
+        if (Test-Path -LiteralPath $localLayoutExe -PathType Leaf) {
+            $metadataComplete = $true
+            foreach ($metadataFile in $localLayoutMetadata) {
+                if (-not (Test-Path -LiteralPath (Join-Path $localLayout $metadataFile) -PathType Leaf)) {
+                    $metadataComplete = $false
+                    break
+                }
+            }
+
+            if ($metadataComplete -and (Test-Path -LiteralPath $localPackagesRoot -PathType Container)) {
+                $localPackageFiles = @(Get-ChildItem -LiteralPath $localPackagesRoot -File -Recurse -Force)
+                $localPackageBytes = [long](($localPackageFiles | Measure-Object -Property Length -Sum).Sum)
+                $localLayoutValid = ($localPackageFiles.Count -ge 10 -and $localPackageBytes -ge 256MB)
+            }
+        }
+
+        if (-not $localLayoutValid) {
             $sourceLayoutRoot = Join-Path $kitRoot ($layoutRelative.Replace('/', '\'))
             $localLayoutParent = Split-Path -Parent $localLayout
             New-Item -ItemType Directory -Path $localLayoutParent -Force | Out-Null
@@ -352,6 +373,7 @@ EnableFSMonitor=Disabled
             if (Test-Path -LiteralPath $localLayout) {
                 $backup = "$localLayout.incomplete-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
                 Move-Item -LiteralPath $localLayout -Destination $backup
+                Write-Warning "An incomplete prior offline layout was preserved at $backup"
             }
 
             New-Item -ItemType Directory -Path $localLayout -Force | Out-Null
@@ -361,10 +383,20 @@ EnableFSMonitor=Disabled
             if ($copyExitCode -ge 8) {
                 throw "Failed to copy the Visual Studio layout (robocopy exit code $copyExitCode)."
             }
-        }
 
-        if (-not (Test-Path -LiteralPath $localLayoutExe -PathType Leaf)) {
-            throw "Local Build Tools layout is incomplete: $localLayoutExe"
+            foreach ($metadataFile in $localLayoutMetadata) {
+                if (-not (Test-Path -LiteralPath (Join-Path $localLayout $metadataFile) -PathType Leaf)) {
+                    throw "Copied Visual Studio layout is missing metadata: $metadataFile"
+                }
+            }
+            if (-not (Test-Path -LiteralPath $localPackagesRoot -PathType Container)) {
+                throw "Copied Visual Studio layout is missing its packages directory."
+            }
+            $localPackageFiles = @(Get-ChildItem -LiteralPath $localPackagesRoot -File -Recurse -Force)
+            $localPackageBytes = [long](($localPackageFiles | Measure-Object -Property Length -Sum).Sum)
+            if ($localPackageFiles.Count -lt 10 -or $localPackageBytes -lt 256MB) {
+                throw "Copied Visual Studio offline layout is incomplete ($($localPackageFiles.Count) files, $([math]::Round($localPackageBytes / 1MB)) MB)."
+            }
         }
 
         $buildToolsInstallPath = Join-Path ([Environment]::GetEnvironmentVariable("ProgramFiles(x86)")) "Microsoft Visual Studio\18\BuildTools"
