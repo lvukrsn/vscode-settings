@@ -6,7 +6,7 @@ echo ================================================
 echo   MosPolytech - One-click Offline Installation
 echo ================================================
 echo.
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0install-offline.ps1"
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0install-offline.ps1" %*
 set "INSTALL_EXIT=%ERRORLEVEL%"
 echo.
 if "%INSTALL_EXIT%"=="3010" (
