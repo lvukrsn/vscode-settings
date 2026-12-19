@@ -1,6 +1,6 @@
 #requires -Version 5.1
 [CmdletBinding()]
-param()
+param([string]$WorkspacePath)
 
 $ErrorActionPreference = "Stop"
 $kitRoot = (Resolve-Path -LiteralPath $PSScriptRoot).Path
@@ -37,85 +37,132 @@ function Find-VSCodeCli {
 }
 
 function Find-GitBash {
+    $programFiles = [Environment]::GetFolderPath("ProgramFiles")
+    $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+    if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
+        $programFilesX86 = [Environment]::GetFolderPath("ProgramFilesX86")
+    }
+
     $candidates = @(
-        (Join-Path $env:ProgramFiles "Git\bin\bash.exe"),
-        (Join-Path $env:ProgramFiles "Git\usr\bin\bash.exe"),
-        (Join-Path ([Environment]::GetEnvironmentVariable("ProgramFiles(x86)")) "Git\bin\bash.exe"),
-        (Join-Path $env:LOCALAPPDATA "Programs\Git\bin\bash.exe")
+        (Join-Path $programFiles "Git\bin\bash.exe"),
+        (Join-Path $programFiles "Git\usr\bin\bash.exe"),
+        (Join-Path $programFilesX86 "Git\bin\bash.exe"),
+        (Join-Path $programFilesX86 "Git\usr\bin\bash.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Git\bin\bash.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Git\usr\bin\bash.exe")
     )
     foreach ($candidate in $candidates) {
         if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
-            return $candidate
+            return (Resolve-Path -LiteralPath $candidate).Path
         }
     }
+
+    # Also support non-default Git for Windows installation directories.
+    $gitCommand = Get-Command "git.exe" -ErrorAction SilentlyContinue
+    if ($gitCommand -and $gitCommand.Source) {
+        $gitDirectory = Split-Path -Parent $gitCommand.Source
+        $gitRoot = $gitDirectory
+        if ((Split-Path -Leaf $gitDirectory) -in @("cmd", "bin")) {
+            $gitRoot = Split-Path -Parent $gitDirectory
+        }
+        foreach ($relativePath in @("bin\bash.exe", "usr\bin\bash.exe")) {
+            $candidate = Join-Path $gitRoot $relativePath
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                return (Resolve-Path -LiteralPath $candidate).Path
+            }
+        }
+    }
+
     return $null
 }
-
 function Get-CompleteBuildToolsPath {
     $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
     if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
+        $programFilesX86 = [Environment]::GetFolderPath("ProgramFilesX86")
+    }
+    $programFiles = [Environment]::GetFolderPath("ProgramFiles")
+
+    $vswhereCandidates = @(
+        (Join-Path $programFilesX86 "Microsoft Visual Studio\Installer\vswhere.exe"),
+        (Join-Path $programFiles "Microsoft Visual Studio\Installer\vswhere.exe")
+    ) | Select-Object -Unique
+    $vswhere = $vswhereCandidates |
+        Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } |
+        Select-Object -First 1
+    if (-not $vswhere) { return $null }
+
+    $output = @(& $vswhere -all -products "*" -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json 2>$null)
+    $vswhereExitCode = $LASTEXITCODE
+    if ($vswhereExitCode -ne 0 -or -not $output) { return $null }
+
+    try {
+        $instances = @(($output -join [Environment]::NewLine) | ConvertFrom-Json)
+        $instances = @($instances | Sort-Object {
+            try { [version]$_.installationVersion } catch { [version]"0.0" }
+        } -Descending)
+    }
+    catch {
         return $null
     }
 
-    $vswhere = Join-Path $programFilesX86 "Microsoft Visual Studio\Installer\vswhere.exe"
-    if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
-        return $null
-    }
-
-    $instances = @(& $vswhere -all -products Microsoft.VisualStudio.Product.BuildTools -property installationPath 2>$null)
     foreach ($instance in $instances) {
-        if ([string]::IsNullOrWhiteSpace($instance)) { continue }
-        $root = $instance.Trim()
+        $root = [string]$instance.installationPath
+        if ([string]::IsNullOrWhiteSpace($root) -or -not (Test-Path -LiteralPath $root -PathType Container)) {
+            continue
+        }
+
         $vsDevCmd = Join-Path $root "Common7\Tools\VsDevCmd.bat"
         $cmake = Join-Path $root "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
         $ninja = Join-Path $root "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
         $msvcRoot = Join-Path $root "VC\Tools\MSVC"
-
-        if (-not (Test-Path $vsDevCmd -PathType Leaf) -or
-            -not (Test-Path $cmake -PathType Leaf) -or
-            -not (Test-Path $ninja -PathType Leaf) -or
-            -not (Test-Path $msvcRoot -PathType Container)) {
+        if (-not (Test-Path -LiteralPath $vsDevCmd -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $cmake -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $ninja -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $msvcRoot -PathType Container)) {
             continue
         }
 
-        $toolset = Get-ChildItem -LiteralPath $msvcRoot -Directory |
+        $toolset = Get-ChildItem -LiteralPath $msvcRoot -Directory -ErrorAction SilentlyContinue |
             Where-Object {
                 $_.Name -match '^\d+(\.\d+)+$' -and
-                (Test-Path (Join-Path $_.FullName "bin\Hostx64\x64\cl.exe") -PathType Leaf) -and
-                (Test-Path (Join-Path $_.FullName "bin\Hostx64\x64\link.exe") -PathType Leaf) -and
-                (Test-Path (Join-Path $_.FullName "lib\x64\msvcrtd.lib") -PathType Leaf) -and
-                (Test-Path (Join-Path $_.FullName "include\vcruntime.h") -PathType Leaf)
+                (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\cl.exe") -PathType Leaf) -and
+                (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Hostx64\x64\link.exe") -PathType Leaf) -and
+                (Test-Path -LiteralPath (Join-Path $_.FullName "lib\x64\msvcrtd.lib") -PathType Leaf) -and
+                (Test-Path -LiteralPath (Join-Path $_.FullName "include\vcruntime.h") -PathType Leaf)
             } |
             Sort-Object { [version]$_.Name } -Descending |
             Select-Object -First 1
-
         if (-not $toolset) { continue }
 
         $sdkRoot = Join-Path $programFilesX86 "Windows Kits\10"
         $sdkIncludeRoot = Join-Path $sdkRoot "Include"
-        $sdk = Get-ChildItem -LiteralPath $sdkIncludeRoot -Directory -ErrorAction SilentlyContinue |
-            Where-Object {
-                $_.Name -match '^10\.0\.\d+\.\d+$' -and
-                (Test-Path (Join-Path $_.FullName "ucrt") -PathType Container) -and
-                (Test-Path (Join-Path $_.FullName "shared") -PathType Container) -and
-                (Test-Path (Join-Path $_.FullName "um") -PathType Container)
-            } |
-            Sort-Object { [version]$_.Name } -Descending |
-            Select-Object -First 1
+        if (-not (Test-Path -LiteralPath $sdkIncludeRoot -PathType Container)) { continue }
+        $sdkCandidates = Get-ChildItem -LiteralPath $sdkIncludeRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^10\.0\.\d+\.\d+$' } |
+            Sort-Object { [version]$_.Name } -Descending
 
-        if (-not $sdk) { continue }
-        $sdkLib = Join-Path $sdkRoot "Lib\$($sdk.Name)"
-        if (-not (Test-Path (Join-Path $sdkLib "ucrt\x64") -PathType Container) -or
-            -not (Test-Path (Join-Path $sdkLib "um\x64") -PathType Container)) {
-            continue
+        foreach ($sdk in $sdkCandidates) {
+            $sdkLib = Join-Path $sdkRoot "Lib\$($sdk.Name)"
+            $requiredSdkPaths = @(
+                (Join-Path $sdk.FullName "ucrt"),
+                (Join-Path $sdk.FullName "shared"),
+                (Join-Path $sdk.FullName "um"),
+                (Join-Path $sdkLib "ucrt\x64"),
+                (Join-Path $sdkLib "um\x64")
+            )
+            $complete = $true
+            foreach ($path in $requiredSdkPaths) {
+                if (-not (Test-Path -LiteralPath $path -PathType Container)) {
+                    $complete = $false
+                    break
+                }
+            }
+            if ($complete) { return $root }
         }
-
-        return $root
     }
 
     return $null
 }
-
 function Assert-ValidSignature {
     param([Parameter(Mandatory = $true)][string]$Path)
     $signature = Get-AuthenticodeSignature -LiteralPath $Path
@@ -140,6 +187,12 @@ try {
     $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
     if ($manifest.schemaVersion -ne 1 -or $manifest.architecture -ne "x64") {
         throw "Unsupported offline kit manifest or architecture."
+    }
+    if (-not [string]::IsNullOrWhiteSpace($WorkspacePath)) {
+        if (-not (Test-Path -LiteralPath $WorkspacePath -PathType Container)) {
+            throw "WorkspacePath must point to an existing folder containing the user's labs: $WorkspacePath"
+        }
+        $WorkspacePath = (Resolve-Path -LiteralPath $WorkspacePath).Path
     }
 
     Write-Host "Verifying offline kit integrity..." -ForegroundColor Cyan
@@ -312,9 +365,8 @@ EnableFSMonitor=Disabled
         "-File", $setupScript,
         "-OfflineRoot", $kitRoot
     )
-    $projectCandidate = Join-Path $HOME "source\repos\polytech_lab"
-    if (Test-Path -LiteralPath (Join-Path $projectCandidate "CMakeLists.txt") -PathType Leaf) {
-        $setupArguments += @("-WorkspacePath", $projectCandidate)
+    if (-not [string]::IsNullOrWhiteSpace($WorkspacePath)) {
+        $setupArguments += @("-WorkspacePath", $WorkspacePath)
     }
 
     Write-Host "Applying the shared VS Code configuration from local files..." -ForegroundColor Cyan
