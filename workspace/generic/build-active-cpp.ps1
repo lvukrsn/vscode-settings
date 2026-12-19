@@ -113,10 +113,44 @@ if (-not $selected) {
     throw "No complete MSVC x64 compiler was found. Install the Desktop development with C++ workload."
 }
 
+# Clear stale developer-shell variables before importing the selected instance.
+# This prevents a terminal launched from another Visual Studio edition from leaking
+# compiler, SDK or library paths into this laboratory build.
+$variablesToReset = @(
+    "VSCMD_VER", "VSCMD_ARG_HOST_ARCH", "VSCMD_ARG_TGT_ARCH",
+    "VSINSTALLDIR", "VisualStudioVersion", "VCINSTALLDIR", "DevEnvDir",
+    "VCToolsInstallDir", "VCToolsVersion", "WindowsSdkDir", "WindowsSDKVersion",
+    "UniversalCRTSdkDir", "UCRTVersion", "INCLUDE", "LIB", "LIBPATH",
+    "CL", "_CL_", "LINK", "_LINK_"
+)
+foreach ($variableName in $variablesToReset) {
+    [Environment]::SetEnvironmentVariable($variableName, $null, [EnvironmentVariableTarget]::Process)
+}
+
 # Import the developer environment selected by Visual Studio Installer.
 $tempEnvironmentScript = Join-Path $env:TEMP ("mospolytech-msvc-env-" + [guid]::NewGuid().ToString("N") + ".cmd")
 $environmentScript = @"
 @echo off
+set "VSCMD_VER="
+set "VSCMD_ARG_HOST_ARCH="
+set "VSCMD_ARG_TGT_ARCH="
+set "VSINSTALLDIR="
+set "VisualStudioVersion="
+set "VCINSTALLDIR="
+set "DevEnvDir="
+set "VCToolsInstallDir="
+set "VCToolsVersion="
+set "WindowsSdkDir="
+set "WindowsSDKVersion="
+set "UniversalCRTSdkDir="
+set "UCRTVersion="
+set "INCLUDE="
+set "LIB="
+set "LIBPATH="
+set "CL="
+set "_CL_="
+set "LINK="
+set "_LINK_="
 call "$($selected.VsDevCmd)" -arch=amd64 -host_arch=amd64 -vcvars_ver=$($selected.Toolset) >nul 2>nul
 if errorlevel 1 exit /b 1
 set
