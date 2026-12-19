@@ -139,8 +139,8 @@ if ([Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
 }
 
 $detectedWindowsVersion = [Environment]::OSVersion.Version
-if ($detectedWindowsVersion.Major -ne 10 -or $detectedWindowsVersion.Build -lt 18363) {
-    throw "This setup requires Windows 10 version 1909 (build 18363) or newer, or Windows 11 x64. Detected build: $($detectedWindowsVersion.Build)"
+if ($detectedWindowsVersion.Major -ne 10 -or $detectedWindowsVersion.Build -lt 19045) {
+    throw "This setup requires Windows 10 version 22H2 (build 19045) or newer, or Windows 11 x64. Windows 10 is out of standard support; use applicable ESU coverage and prefer Windows 11. Detected build: $($detectedWindowsVersion.Build)"
 }
 
 # The current OfflineKit contains the Visual Studio 2026 Build Tools layout and
