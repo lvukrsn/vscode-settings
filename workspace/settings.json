@@ -21,9 +21,6 @@
         "**/Release/**": true,
         "**/ipch": true,
         "**/ipch/**": true,
-        "**/*.vcxproj*": true,
-        "**/*.sln": true,
-        "**/*.slnx": true,
         "**/*.obj": true,
         "**/*.pdb": true,
         "**/*.ilk": true,
@@ -38,8 +35,5 @@
         "**/*.suo": true,
         "**/*.VC.db": true,
         "**/*.opendb": true,
-        "**/*.bat": true,
-        "**/*.txt": true,
-        "**/*.md": true
     }
 }
