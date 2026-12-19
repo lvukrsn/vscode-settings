@@ -106,7 +106,7 @@ $visualStudioInstances = foreach ($detectedInstance in $detectedInstances) {
     }
 
     # Windows 10 must use the VS 2022 (17.x) toolchain. Windows 11 can use VS 2026 too.
-    if ($isWindows10Host -and $instanceVersion.Major -ne 17) {
+    if ($instanceVersion.Major -lt 17 -or ($isWindows10Host -and $instanceVersion.Major -ne 17)) {
         continue
     }
 
