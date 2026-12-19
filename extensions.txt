@@ -2,7 +2,8 @@
 llvm-vs-code-extensions.vscode-clangd
 
 # Microsoft C/C++ is retained for cppvsdbg; its IntelliSense engine is disabled in this workspace
-ms-vscode.cpptoolsms-vscode.cpptools-themes
+ms-vscode.cpptools
+ms-vscode.cpptools-themes
 
 # CMake integration
 ms-vscode.cmake-tools
