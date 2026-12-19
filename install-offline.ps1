@@ -23,6 +23,11 @@ function Get-OfflineFile {
 }
 
 function Find-VSCodeCli {
+    $command = Get-Command "code.cmd" -ErrorAction SilentlyContinue
+    if ($command -and $command.Source -and (Test-Path -LiteralPath $command.Source -PathType Leaf)) {
+        return (Resolve-Path -LiteralPath $command.Source).Path
+    }
+
     $candidates = @(
         (Join-Path $env:LOCALAPPDATA "Programs\Microsoft VS Code\bin\code.cmd"),
         (Join-Path $env:ProgramFiles "Microsoft VS Code\bin\code.cmd"),
