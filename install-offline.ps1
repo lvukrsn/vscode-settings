@@ -173,10 +173,16 @@ function Assert-ValidSignature {
 
 try {
     $detectedWindowsVersion = [Environment]::OSVersion.Version
-    if (-not [Environment]::Is64BitOperatingSystem -or
-        $detectedWindowsVersion.Major -lt 10 -or
-        ($detectedWindowsVersion.Major -eq 10 -and $detectedWindowsVersion.Build -lt 22000)) {
-        throw "The offline kit requires Windows 11 x64 or newer. Detected build: $($detectedWindowsVersion.Build)"
+    $nativeArchitecture = $env:PROCESSOR_ARCHITEW6432
+    if ([string]::IsNullOrWhiteSpace($nativeArchitecture)) {
+        $nativeArchitecture = $env:PROCESSOR_ARCHITECTURE
+    }
+    if ([Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT -or
+        -not [Environment]::Is64BitOperatingSystem -or
+        $nativeArchitecture -ne "AMD64" -or
+        $detectedWindowsVersion.Major -ne 10 -or
+        $detectedWindowsVersion.Build -lt 22000) {
+        throw "The offline kit requires Windows 11 x64. Detected build: $($detectedWindowsVersion.Build), architecture: $nativeArchitecture"
     }
 
     Write-Host "=== MosPolytech offline installation ===" -ForegroundColor Cyan
