@@ -362,7 +362,7 @@ function Get-CompleteBuildToolsPath {
         }
 
         # Windows 10 uses the Visual Studio 2022 (17.x) toolchain for compatibility.
-        if ($isWindows10Host -and $instanceVersion.Major -ne 17) {
+        if ($instanceVersion.Major -lt 17 -or ($isWindows10Host -and $instanceVersion.Major -ne 17)) {
             continue
         }
 
@@ -566,7 +566,7 @@ function Get-InstalledVisualStudioPath {
 
         # Do not try to modify a newer Visual Studio release on a Windows 10 host.
         # Install VS 2022 Build Tools side-by-side instead when no 17.x instance exists.
-        if ($isWindows10Host -and $instanceVersion.Major -ne 17) {
+        if ($instanceVersion.Major -lt 17 -or ($isWindows10Host -and $instanceVersion.Major -ne 17)) {
             continue
         }
 
