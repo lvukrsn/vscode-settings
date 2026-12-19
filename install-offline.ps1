@@ -147,7 +147,7 @@ function Get-CompleteBuildToolsPath {
         if (-not (Test-Path -LiteralPath $sdkIncludeRoot -PathType Container)) { continue }
         $sdkCandidates = Get-ChildItem -LiteralPath $sdkIncludeRoot -Directory -ErrorAction SilentlyContinue |
             Where-Object {
-                $_.Name -match '^10\.0\.\d+\.\d+
+                $_.Name -match '^\d+\.\d+\.\d+\.\d+
 
         foreach ($sdk in $sdkCandidates) {
             $sdkLib = Join-Path $sdkRoot "Lib\$($sdk.Name)"
