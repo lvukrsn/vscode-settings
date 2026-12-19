@@ -11,10 +11,11 @@ $ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $repositoryFullName = "lvukrsn/vscode-settings"
-$repositoryBranch = "feature/one-click-offline-kit"
+$repositoryBranch = "main"
 $repositoryUrl = "https://github.com/$repositoryFullName.git"
-$localRepository = Join-Path $HOME "source\repos\vscode-settings"
 $cacheRoot = Join-Path $env:LOCALAPPDATA "MosPolytech\InstallCache"
+# Keep installer source isolated from any repository the user already owns.
+$localRepository = Join-Path $cacheRoot "repository"
 $logRoot = Join-Path $env:LOCALAPPDATA "MosPolytech\InstallLogs"
 $transcriptStarted = $false
 
@@ -48,12 +49,12 @@ function Assert-SupportedWindowsX64 {
         -not [Environment]::Is64BitOperatingSystem -or
         $architecture -ne "AMD64" -or
         $version.Major -ne 10 -or
-        $version.Build -lt 18363) {
-        throw "This installer requires Windows 10 version 1909 (build 18363) or newer, or Windows 11, x64. Detected build: $($version.Build), architecture: $architecture."
+        $version.Build -lt 19045) {
+        throw "This installer requires Windows 10 version 22H2 (build 19045) or Windows 11, x64. Windows 10 is out of standard support; use ESU and understand that Visual Studio 2022 compatibility is a legacy path. Detected build: $($version.Build), architecture: $architecture."
     }
 
     if ($version.Build -lt 22000) {
-        Write-Warning "Windows 10 detected. The installer will use Visual Studio 2022 Build Tools. Windows 10 Home/Pro reached end of standard support on October 14, 2025; keep the OS enrolled in ESU or consider upgrading to Windows 11."
+        Write-Warning "Windows 10 22H2 detected. The installer will use the legacy Visual Studio 2022 toolchain path. Windows 10 reached end of standard support on October 14, 2025; security updates require applicable ESU coverage. This configuration is not the preferred supported platform."
     }
 }
 
@@ -115,6 +116,23 @@ function Get-GitBashPath {
     foreach ($candidate in $candidates) {
         if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
             return (Resolve-Path -LiteralPath $candidate).Path
+        }
+    }
+
+    # Also support Git for Windows installed outside the default directories.
+    $gitCommand = Get-Command "git.exe" -ErrorAction SilentlyContinue
+    if ($gitCommand -and $gitCommand.Source) {
+        $gitDirectory = Split-Path -Parent $gitCommand.Source
+        $gitRoot = $gitDirectory
+        if ((Split-Path -Leaf $gitDirectory) -in @("cmd", "bin")) {
+            $gitRoot = Split-Path -Parent $gitDirectory
+        }
+
+        foreach ($relativePath in @("bin\bash.exe", "usr\bin\bash.exe")) {
+            $candidate = Join-Path $gitRoot $relativePath
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                return (Resolve-Path -LiteralPath $candidate).Path
+            }
         }
     }
 
@@ -778,9 +796,19 @@ function Get-LocalRepository {
 
         Write-Stage "Updating the existing public configuration repository"
 
-        $fetchResult = Invoke-MosPolytechProcess -ExecutablePath $script:gitExePath -Arguments @(
-            "-C", $localRepository, "fetch", "--depth", "1", "origin", $repositoryBranch
+        $shallowResult = Invoke-MosPolytechProcess -ExecutablePath $script:gitExePath -Arguments @(
+            "-C", $localRepository, "rev-parse", "--is-shallow-repository"
         )
+        if ($shallowResult.ExitCode -ne 0) {
+            throw "Could not determine whether the installer cache is a shallow Git repository."
+        }
+
+        $fetchArguments = @("-C", $localRepository, "fetch")
+        if (([string]$shallowResult.StandardOutput).Trim() -eq "true") {
+            $fetchArguments += @("--unshallow")
+        }
+        $fetchArguments += @("origin", $repositoryBranch)
+        $fetchResult = Invoke-MosPolytechProcess -ExecutablePath $script:gitExePath -Arguments $fetchArguments
         if (-not [string]::IsNullOrWhiteSpace($fetchResult.StandardOutput)) {
             Write-Host $fetchResult.StandardOutput.TrimEnd()
         }
@@ -791,17 +819,18 @@ function Get-LocalRepository {
             throw "Could not fetch the latest public configuration branch '$repositoryBranch' (git exit code $($fetchResult.ExitCode))."
         }
 
-        $resetResult = Invoke-MosPolytechProcess -ExecutablePath $script:gitExePath -Arguments @(
-            "-C", $localRepository, "reset", "--hard", ("origin/" + $repositoryBranch)
+        # Only fast-forward a clean installer cache. Never discard local commits or files.
+        $mergeResult = Invoke-MosPolytechProcess -ExecutablePath $script:gitExePath -Arguments @(
+            "-C", $localRepository, "merge", "--ff-only", ("origin/" + $repositoryBranch)
         )
-        if (-not [string]::IsNullOrWhiteSpace($resetResult.StandardOutput)) {
-            Write-Host $resetResult.StandardOutput.TrimEnd()
+        if (-not [string]::IsNullOrWhiteSpace($mergeResult.StandardOutput)) {
+            Write-Host $mergeResult.StandardOutput.TrimEnd()
         }
-        if (-not [string]::IsNullOrWhiteSpace($resetResult.StandardError)) {
-            Write-Host $resetResult.StandardError.TrimEnd() -ForegroundColor DarkGray
+        if (-not [string]::IsNullOrWhiteSpace($mergeResult.StandardError)) {
+            Write-Host $mergeResult.StandardError.TrimEnd() -ForegroundColor DarkGray
         }
-        if ($resetResult.ExitCode -ne 0) {
-            throw "Could not update the existing configuration repository to origin/$repositoryBranch (git exit code $($resetResult.ExitCode))."
+        if ($mergeResult.ExitCode -ne 0) {
+            throw "The installer cache cannot be fast-forwarded safely. No local commits were discarded. Move '$localRepository' aside and rerun install-all.ps1. Git reported: $(([string]$mergeResult.StandardError).Trim())"
         }
 
         return $localRepository
@@ -817,7 +846,7 @@ function Get-LocalRepository {
     New-Item -ItemType Directory -Path $parent -Force | Out-Null
 
     $cloneResult = Invoke-MosPolytechProcess -ExecutablePath $script:gitExePath -Arguments @(
-        "clone", "--progress", "--depth", "1", "--branch", $repositoryBranch,
+        "clone", "--progress", "--branch", $repositoryBranch,
         "--single-branch", $repositoryUrl, $localRepository
     )
     if (-not [string]::IsNullOrWhiteSpace($cloneResult.StandardOutput)) {
@@ -897,7 +926,7 @@ try {
     }
 
     if (-not (Install-GitForWindows)) {
-        return
+        exit 3010
     }
 
     $gitBashPath = Get-GitBashPath
@@ -1025,7 +1054,7 @@ try {
 
     $buildToolsPath = Install-VisualStudioBuildTools
     if (-not $buildToolsPath) {
-        return
+        exit 3010
     }
 
     Write-Stage "Applying clangd, extensions and shared VS Code configuration"
