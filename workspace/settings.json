@@ -34,6 +34,6 @@
         "**/*.log": true,
         "**/*.suo": true,
         "**/*.VC.db": true,
-        "**/*.opendb": true,
+        "**/*.opendb": true
     }
 }
